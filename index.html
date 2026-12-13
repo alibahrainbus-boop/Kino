@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>On My List</title>
+<meta name="description" content="A personal TV tracker: what you're streaming, what's up next, season ratings, and when your shows come back.">
+<meta name="theme-color" content="#5c0f1f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="On My List">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="#home">On My List</a>
+    <nav aria-label="Main">
+      <a href="#home">Home</a>
+      <a href="#history">History</a>
+      <a href="#settings">Settings <span id="syncdot" class="dot off"></span></a>
+    </nav>
+    <button id="addBtn" class="btn pri" data-act="add" hidden>+ Add show</button>
+  </div>
+  <p id="status" class="status idle" role="status" aria-live="polite"></p>
+</header>
+<main id="view"><p class="wrap fine">Loading…</p></main>
+<div id="sheet" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
