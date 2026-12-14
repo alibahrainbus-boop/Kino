@@ -9,14 +9,22 @@ A personal TV tracker that works on desktop and phone.
 - **More like this**: recommendations and wide artwork from TMDB, after you add a free TMDB key in Settings.
 - **History**: every season you've finished, with ratings and seasons per year.
 
-It is a static site with no build step and no server. Your data stays in your browser and in a **secret GitHub Gist** that syncs your devices. Your viewing history is never in this repository.
+- **Accounts**: sign up with email and password, or with Google. Your list syncs live between your phone and computer, and friends can make their own accounts with their own private lists.
+
+It is a static site with no build step, hosted on GitHub Pages. Accounts and sync use [Firebase](https://firebase.google.com) (free plan). Your viewing history is never in this repository.
 
 ## Set up (once)
 
-1. **Turn on GitHub Pages**: repository → Settings → Pages → Source: *Deploy from a branch* → Branch: `main` / root → Save. After a minute the app is live at `https://<your-username>.github.io/<repository-name>/` (for this repository: https://alibahrainbus-boop.github.io/Kino/).
-2. **Create a sync token**: github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under *Account permissions*, set **Gists** to *Read and write*. Nothing else is needed. Copy the token.
-3. **On your computer**, open the app, choose **Import my Excel list**, and select `On_My_List.xlsx`. Then open **Settings** (the round button at the top right), paste the token, and choose **Connect sync**. This creates the secret gist.
-4. **On your phone**, open the same address, paste the same token under *Already set up on another device?*, and your list loads. Then add it to your home screen: Share → *Add to Home Screen* on iPhone, or ⋮ → *Install app* on Android.
+1. **Turn on GitHub Pages**: repository → Settings → Pages → Source: *Deploy from a branch* → Branch: `main` / root → Save. The app is live at https://alibahrainbus-boop.github.io/Kino/.
+2. **Create the Firebase project** at [console.firebase.google.com](https://console.firebase.google.com) → *Create a project* (any name, e.g. Kino; Google Analytics is not needed).
+3. **Turn on sign-in**: *Build → Authentication → Get started*. Under *Sign-in method*, enable **Email/Password**, then **Google** (pick your email as the support email). Under *Settings → Authorized domains*, add `alibahrainbus-boop.github.io`.
+4. **Create the database**: *Build → Firestore Database → Create database*. Pick the location closest to you and start in **production mode**. Then open the **Rules** tab, replace everything with the contents of [`firestore.rules`](firestore.rules), and choose **Publish**. These rules let each person read and write only their own list.
+5. **Connect the app**: *Project settings* (gear icon) → *Your apps* → the web icon `</>` → register an app (no Firebase Hosting). Copy `apiKey`, `authDomain`, `projectId` and `appId` into [`config.js`](config.js). These values are meant to be public; the rules in step 4 are what protect the data.
+6. **Sign up** in the app on your computer. The list already on that device moves into your account. Then sign in on your phone with the same email, and add it to your home screen: Share → *Add to Home Screen* on iPhone, or ⋮ → *Install app* on Android.
+
+Until `config.js` is filled in, the app works without accounts: the list stays on the device, with optional sync through a secret GitHub Gist in Settings.
+
+Optional: put a TMDB key in `sharedTmdbKey` in `config.js` so everyone gets "More like this" without adding their own key.
 
 ## Importing your IMDb watchlist
 
@@ -34,4 +42,4 @@ Importing again later only adds rows that are missing. Anything you changed in t
 
 ## Files
 
-`index.html`, `style.css`, `app.js` (the app), `xlsx-import.js` (reads the workbook in the browser), `manifest.webmanifest` and icons (for installing on a phone).
+`index.html`, `style.css`, `app.js` (the app), `cloud.js` (accounts and sync), `config.js` (Firebase settings), `firestore.rules` (database security rules), `vendor/firebase.js` (the Firebase library, bundled), `xlsx-import.js` (reads the workbook in the browser), `manifest.webmanifest` and icons (for installing on a phone).

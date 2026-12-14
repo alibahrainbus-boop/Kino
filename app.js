@@ -1,8 +1,10 @@
 import { readWorkbook, toDoc, norm } from './xlsx-import.js';
+import * as cloud from './cloud.js';
+import { sharedTmdbKey } from './config.js';
 
 // ---------- basics ----------
 const FILE = 'on-my-list.json';
-const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync', tmdb: 'oml.tmdb' };
+const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync', tmdb: 'oml.tmdb', owner: 'oml.owner' };
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
@@ -36,7 +38,7 @@ const logsOf = sid => logs().filter(l => l.sid === sid).sort((a, b) => a.s - b.s
 const lastDone = sid => logsOf(sid).reduce((m, l) => Math.max(m, l.s), doc?.shows[sid]?.seen || 0);
 const firstDate = sid => logsOf(sid).reduce((m, l) => (!m || l.date < m ? l.date : m), null);
 const byTv = tv => shows().find(s => s.tvId === tv);
-const tmdbKey = () => doc?.cfg?.tmdb || '';
+const tmdbKey = () => doc?.cfg?.tmdb || sharedTmdbKey || '';
 
 function touch(o) { o.mt = Date.now(); doc.updatedAt = o.mt; }
 function save(quiet) { store.set(K.doc, doc); schedulePush(); if (!quiet) render(); }
@@ -280,11 +282,13 @@ async function pullRemote() {
 }
 let pushTimer, syncing = false, again = false;
 function schedulePush() {
+  if (cloud.enabled) return cloudSchedule();
   if (!sync.gistId) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(syncNow, 1500);
 }
 async function syncNow() {
+  if (cloud.enabled) { if (acct.dirty) cloudPush(); return; }
   if (!sync.token || !sync.gistId) return;
   if (syncing) { again = true; return; }
   syncing = true; status.sync = 'Syncing…'; paintStatus();
@@ -321,16 +325,116 @@ async function connect(token) {
   await syncNow();
 }
 
+// ---------- accounts and live sync (Firebase) ----------
+// Signed in, the list lives in the person's account and every device sees
+// changes within seconds. A copy stays on the device so the app opens offline.
+let user = null;
+let authReady = !cloud.enabled;
+let authMode = 'in';
+const acct = { state: '', err: '', dirty: false, last: 0, unwatch: null, first: true, migrated: false };
+const AUTH_ERR = {
+  'auth/invalid-credential': "That email and password don't match. Try again or reset your password.",
+  'auth/wrong-password': "That email and password don't match. Try again or reset your password.",
+  'auth/user-not-found': "There's no account with that email yet. Create one instead.",
+  'auth/invalid-email': "That doesn't look like an email address.",
+  'auth/missing-email': 'Enter your email address.',
+  'auth/missing-password': 'Enter your password.',
+  'auth/email-already-in-use': 'There is already an account with that email. Sign in instead.',
+  'auth/weak-password': 'Choose a password with at least 6 characters.',
+  'auth/too-many-requests': 'Too many tries. Wait a few minutes, or reset your password.',
+  'auth/network-request-failed': "Couldn't reach the server. Check your connection.",
+  'auth/popup-closed-by-user': 'Google sign-in was closed before it finished.',
+  'auth/cancelled-popup-request': 'Google sign-in was closed before it finished.',
+  'auth/popup-blocked': 'The browser blocked the Google window. Allow pop-ups for this site, or use email and password.',
+  'auth/unauthorized-domain': "Google sign-in isn't allowed on this address yet. Use email and password for now.",
+  'auth/operation-not-allowed': "This way of signing in isn't turned on yet. Use the other option.",
+  'auth/requires-recent-login': 'For safety, sign out, sign in again, and then delete your account.',
+};
+const authErr = e => AUTH_ERR[e?.code] || 'Something went wrong. Please try again.';
+const syncErr = e => e?.code === 'permission-denied' ? 'Your list could not be opened. Sign out and in again.'
+  : "You're offline. Changes are saved on this device and will sync when you're back online.";
+
+async function startAccounts() {
+  try { await cloud.onUser(signedIn); }
+  catch { authReady = true; acct.err = "Couldn't load sign-in. Check your connection and reload."; render(); }
+}
+function signedIn(u) {
+  if (acct.unwatch) { acct.unwatch(); acct.unwatch = null; }
+  user = u; authReady = true;
+  if (!u) { render(); return; }
+  const owner = store.get(K.owner);
+  if (owner && owner !== u.uid) { doc = null; store.del(K.doc); }
+  // A list made on this device before accounts existed moves into the account.
+  acct.migrated = !owner && !!doc && (shows().length > 0 || logs().length > 0);
+  store.set(K.owner, u.uid);
+  if (sync.token) { sync = {}; store.del(K.sync); }
+  acct.first = true; acct.state = 'syncing'; acct.err = '';
+  render();
+  acct.unwatch = cloud.watch(u.uid, onRemote, e => { acct.state = 'err'; acct.err = syncErr(e); paintStatus(); });
+}
+function onRemote(remote) {
+  const first = acct.first; acct.first = false;
+  if (!remote && !doc) { acct.state = 'ok'; render(); return; }
+  const hadDoc = !!doc;
+  const [merged, localNewer] = merge(doc || empty(), remote || empty());
+  const remoteNewer = doc && remote ? merge(remote, doc)[1] : 1;
+  doc = merged; store.set(K.doc, doc);
+  if (localNewer || !remote) cloudSchedule(0);
+  else if (!acct.dirty) { acct.state = 'ok'; acct.err = ''; acct.last = Date.now(); }
+  if (remoteNewer) { render(); if (detail) paintDetail(); } else paintStatus();
+  if (first && acct.migrated) { acct.migrated = false; toast('Your list on this device is now saved to your account'); }
+  if (!hadDoc && shows().length) work();
+}
+let cloudTimer, cloudBusy = false, cloudAgain = false;
+function cloudSchedule(ms = 1200) {
+  if (!user) return;
+  acct.dirty = true;
+  clearTimeout(cloudTimer); cloudTimer = setTimeout(cloudPush, ms);
+}
+async function cloudPush() {
+  if (!user || user.pending || !doc) return;
+  if (cloudBusy) { cloudAgain = true; return; }
+  cloudBusy = true; acct.state = 'syncing'; paintStatus();
+  const uidNow = user.uid, local = doc;
+  try {
+    const out = await cloud.save(uidNow, remote => {
+      if (!remote) return local;
+      const [m, localNewer] = merge(local, remote);
+      return localNewer ? m : null;
+    });
+    if (user?.uid !== uidNow) return;
+    if (out && doc) { [doc] = merge(doc, out); store.set(K.doc, doc); }
+    acct.dirty = false; acct.state = 'ok'; acct.err = ''; acct.last = Date.now();
+  } catch (e) {
+    acct.state = 'err'; acct.err = syncErr(e);
+  } finally {
+    cloudBusy = false; paintStatus();
+    if (cloudAgain) { cloudAgain = false; cloudPush(); }
+  }
+}
+function leaveAccount() {
+  if (acct.unwatch) { acct.unwatch(); acct.unwatch = null; }
+  clearTimeout(cloudTimer);
+  Object.assign(acct, { state: '', err: '', dirty: false, last: 0 });
+  doc = null; undoState = null; store.del(K.doc); store.del(K.owner);
+  if (detail) closeDetail();
+  if (modal) closeModal();
+  if (location.hash && location.hash !== '#home') location.hash = '#home';
+}
+
 // ---------- status line ----------
 const status = { work: '', sync: '', err: '' };
 function paintStatus() {
   const el = $('#status');
   if (!el) return;
-  const msg = status.work || status.sync || status.err || sync.err || '';
+  const serr = cloud.enabled ? (user ? acct.err || (acct.dirty && !navigator.onLine ? syncErr() : '') : '') : sync.err;
+  const msg = status.work || status.sync || status.err || serr || '';
   el.textContent = msg;
-  el.className = 'status' + ((status.err || sync.err) && !status.work && !status.sync ? ' bad' : '') + (msg ? '' : ' idle');
+  el.className = 'status' + ((status.err || serr) && !status.work && !status.sync ? ' bad' : '') + (msg ? '' : ' idle');
   const dot = $('#syncdot');
-  if (dot) dot.className = 'dot ' + (!sync.gistId ? 'off' : sync.err ? 'bad' : 'ok');
+  if (dot) dot.className = 'dot ' + (cloud.enabled
+    ? (!user ? 'off' : acct.err ? 'bad' : acct.state === 'syncing' || acct.dirty ? 'busy' : 'ok')
+    : (!sync.gistId ? 'off' : sync.err ? 'bad' : 'ok'));
 }
 
 // ---------- icons ----------
@@ -386,20 +490,55 @@ function vWelcome() {
     <h1>On My List</h1>
     <p class="lead">Track what you're streaming, what's up next, and when your shows come back.</p>
     <div class="two">
+      ${cloud.enabled ? `<div class="glass panel">
+        <h2>Start your list</h2>
+        <p>Find the shows you're watching and add them to Streaming or Up Next. You can also bring in your IMDb watchlist from the Watchlist tab.</p>
+        <button class="btn pri" data-act="startEmpty" data-go="search">Find shows</button>
+      </div>` : ''}
       <div class="glass panel">
-        <h2>Import my Excel list</h2>
-        <p>Choose your <b>On My List</b> workbook. Your TV sheets from 2019 onward become your history, and the Now / Next columns become Streaming and Up Next.</p>
-        <label class="btn pri file">Choose .xlsx file<input type="file" id="xlsx" accept=".xlsx"></label>
+        <h2>Import an Excel list</h2>
+        <p>Choose an <b>On My List</b> workbook. The TV sheets from 2019 onward become your history, and the Now / Next columns become Streaming and Up Next.</p>
+        <label class="btn ${cloud.enabled ? '' : 'pri '}file">Choose .xlsx file<input type="file" id="xlsx" accept=".xlsx"></label>
         <div id="importPreview"></div>
       </div>
-      <div class="glass panel">
+      ${cloud.enabled ? '' : `<div class="glass panel">
         <h2>Already set up on another device?</h2>
         <p>Connect GitHub sync to load your list here.</p>
         ${syncForm()}
         <p class="fine">Or <button class="link" data-act="startEmpty">start with an empty list</button>.</p>
-      </div>
+      </div>`}
     </div>
   </section>`;
+}
+
+function vAuth() {
+  if (!authReady) return `<p class="wrap fine loading">Loading…</p>`;
+  const up = authMode === 'up', reset = authMode === 'reset';
+  return `<section class="auth">
+    <div class="authcard glass">
+      <img class="authlogo" src="icon-192.png" alt="">
+      <h1>${reset ? 'Reset your password' : up ? 'Create your account' : 'Welcome back'}</h1>
+      <p class="lead">${reset ? "Enter your email and we'll send you a link to choose a new password." : 'Track what you\'re streaming, what\'s up next, and when your shows come back. Your list syncs to every device you sign in on.'}</p>
+      ${reset ? '' : `<div class="authtabs" role="group" aria-label="Sign in or create an account">
+        <button type="button" data-act="authMode" data-m="in" aria-pressed="${!up}">Sign in</button>
+        <button type="button" data-act="authMode" data-m="up" aria-pressed="${up}">Create account</button>
+      </div>`}
+      <form data-form="auth" class="stackf" novalidate>
+        ${up ? `<label for="an">Your name</label><input id="an" name="name" autocomplete="name" placeholder="What friends call you">` : ''}
+        <label for="ae">Email</label><input id="ae" name="email" type="email" autocomplete="${up ? 'email' : 'username'}" inputmode="email" required>
+        ${reset ? '' : `<label for="ap">Password</label><input id="ap" name="password" type="password" autocomplete="${up ? 'new-password' : 'current-password'}" minlength="6" required>${up ? '<p class="fine">At least 6 characters.</p>' : ''}`}
+        <p class="autherr" role="alert" hidden></p>
+        <button class="btn pri wide">${reset ? 'Send reset link' : up ? 'Create account' : 'Sign in'}</button>
+      </form>
+      ${reset ? '' : `<div class="or"><span>or</span></div>
+      <button type="button" class="btn wide google" data-act="google"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5a5.6 5.6 0 0 1-2.4 3.6v3h3.9c2.2-2.1 3.5-5.1 3.5-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 7.9-2.9l-3.9-3c-1 .7-2.4 1.2-4 1.2-3.1 0-5.7-2.1-6.7-4.9h-4v3.1A12 12 0 0 0 12 24z"/><path fill="#FBBC05" d="M5.3 14.4a7.2 7.2 0 0 1 0-4.7V6.6h-4a12 12 0 0 0 0 10.9z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4A12 12 0 0 0 1.3 6.6l4 3.1C6.3 6.9 8.9 4.8 12 4.8z"/></svg>Continue with Google</button>`}
+      <p class="fine authlinks">${reset ? '<button class="link" data-act="authMode" data-m="in">Back to sign in</button>' : up ? '' : '<button class="link" data-act="authMode" data-m="reset">Forgot your password?</button>'}</p>
+    </div>
+  </section>`;
+}
+function authFail(msg) {
+  const p = $('.autherr'); if (p) { p.textContent = msg; p.hidden = false; }
+  const b = $('form[data-form=auth] .btn.pri'); if (b) { b.disabled = false; b.textContent = b.dataset.label || b.textContent; }
 }
 
 function vHome() {
@@ -593,19 +732,32 @@ function syncForm() {
     <p class="fine">Create one at github.com → Settings → Developer settings → Fine-grained tokens, with only “Gists: Read and write”. It stays on this device.</p>
   </form>`;
 }
+function accountPanel() {
+  const when = acct.last ? `Synced ${new Date(acct.last).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+  const state = acct.err ? `<span class="bad">${esc(acct.err)}</span>` : acct.state === 'syncing' || acct.dirty ? 'Syncing…' : when || 'Up to date';
+  return `<div class="glass panel acct">
+      <div class="who"><span class="avatar">${initials(user?.displayName || user?.email || '?')}</span>
+        <div><b>${esc(user?.displayName || 'Your account')}</b><span>${esc(user?.email || '')}</span></div></div>
+      <p>Your list is saved to your account and stays in step on every phone and computer you sign in on.</p>
+      <p class="fine">${state}</p>
+      <div class="btns"><button class="btn" data-act="signOut">Sign out</button></div>
+      <p class="fine">Signing out removes your list from this device. It stays safe in your account.</p>
+      <p class="fine"><button class="link danger" data-act="deleteAcct">Delete my account and list</button></p>
+    </div>`;
+}
 function vSettings() {
   return `<section class="wrap narrow page">
     <h1 class="pt">Settings</h1>
-    <div class="glass panel">
+    ${cloud.enabled ? accountPanel() : `<div class="glass panel">
       <h2>Sync between devices</h2>
       ${sync.gistId ? `<p>Connected. Your list is saved in a secret GitHub Gist, so your phone and computer stay in step.</p>
         <p class="fine">${sync.last ? `Last synced ${esc(new Date(sync.last).toLocaleString())}` : 'Not synced yet'}${sync.err ? ` · <span class="bad">${esc(sync.err)}</span>` : ''}</p>
         <div class="btns"><button class="btn pri" data-act="syncNow">Sync now</button><a class="btn" href="https://gist.github.com/${esc(sync.gistId)}" target="_blank" rel="noopener">Open the gist</a><button class="btn" data-act="disconnect">Disconnect this device</button></div>`
       : `<p>Your list is only on this device. Connect GitHub to sync it with your phone or computer.</p>${syncForm()}`}
-    </div>
+    </div>`}
     <div class="glass panel">
       <h2>More like this</h2>
-      <p>Recommendations and wide artwork come from TMDB. Get a free key: sign up at themoviedb.org → Settings → API → request an API key (choose "Personal use"). Paste the <b>API Key</b> or the <b>API Read Access Token</b> here. It syncs to your other devices.</p>
+      <p>Recommendations and wide artwork come from TMDB.${sharedTmdbKey && !doc?.cfg?.tmdb ? ' This site already has a shared key, so it works without one. If you want your own:' : ' Get a free key:'} sign up at themoviedb.org → Settings → API → request an API key (choose "Personal use"). Paste the <b>API Key</b> or the <b>API Read Access Token</b> here. It syncs to your other devices.</p>
       <form data-form="tmdb" class="stackf">
         <label for="tk">TMDB key</label>
         <input id="tk" type="password" autocomplete="off" value="${esc(tmdbKey())}" placeholder="Paste your TMDB key">
@@ -624,7 +776,7 @@ function vSettings() {
       <div id="importPreview"></div>
       <div class="btns"><button class="btn" data-act="export">Download backup</button><button class="btn" data-act="copy">Copy backup</button>
         <label class="btn file">Restore backup<input type="file" id="restore" accept=".json,application/json"></label></div>
-      <p class="fine"><button class="link danger" data-act="wipe">Remove all data from this device</button></p>
+      ${cloud.enabled ? '' : '<p class="fine"><button class="link danger" data-act="wipe">Remove all data from this device</button></p>'}
     </div>
   </section>`;
 }
@@ -973,7 +1125,25 @@ const actions = {
     closeDetail(); save(); offerUndo(`${s.name} removed`, before, [], oldLogs);
   },
   delLog: ({ id }) => { const l = doc.log[id]; const old = copy(l); l.del = true; touch(l); closeModal(); save(); if (detail) paintDetail(); offerUndo('Season deleted', [], [], [old]); },
-  startEmpty: () => { doc = empty(); doc.updatedAt = Date.now(); save(); },
+  startEmpty: ({ go }) => { doc = empty(); doc.updatedAt = Date.now(); save(); if (go) location.hash = '#' + go; },
+  authMode: ({ m }) => { authMode = m; render(); $(m === 'up' ? '#an' : '#ae')?.focus(); },
+  google: async ({ el }) => {
+    el.disabled = true;
+    try { await cloud.signInGoogle(); } catch (e) { authFail(authErr(e)); } finally { el.disabled = false; }
+  },
+  signOut: async ({ el }) => {
+    el.disabled = true; el.textContent = 'Signing out…';
+    if (acct.dirty) { clearTimeout(cloudTimer); await cloudPush(); }
+    if (acct.dirty && !el.dataset.sure) { el.disabled = false; el.dataset.sure = '1'; el.textContent = 'Sign out anyway'; toast("Some changes haven't synced yet. Connect to the internet first, or sign out anyway to lose them."); return; }
+    leaveAccount(); await cloud.signOut(); toast('Signed out');
+  },
+  deleteAcct: async ({ el }) => {
+    if (!cloud.signedInRecently()) { toast('For safety, sign out and sign in again, then delete your account within 5 minutes.'); return; }
+    if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = 'Tap again to delete your account and list for good'; return; }
+    el.disabled = true; el.textContent = 'Deleting…';
+    try { if (acct.unwatch) { acct.unwatch(); acct.unwatch = null; } await cloud.deleteAccount(); leaveAccount(); toast('Your account and list were deleted'); }
+    catch (e) { el.disabled = false; el.textContent = 'Delete my account and list'; delete el.dataset.sure; toast(authErr(e)); }
+  },
   syncNow: () => syncNow(),
   disconnect: () => { sync = {}; store.del(K.sync); render(); },
   refreshAll: () => work(true),
@@ -1089,6 +1259,18 @@ function toast(msg, canUndo = false) {
 
 // ---------- form submits ----------
 const forms = {
+  auth: async f => {
+    const email = f.email.value.trim(), pw = f.password?.value || '';
+    const b = f.querySelector('.btn.pri'); b.dataset.label = b.textContent;
+    if (!email) return authFail('Enter your email address.');
+    if (authMode !== 'reset' && !pw) return authFail('Enter your password.');
+    b.disabled = true; b.textContent = authMode === 'up' ? 'Creating your account…' : authMode === 'reset' ? 'Sending…' : 'Signing in…';
+    try {
+      if (authMode === 'reset') { await cloud.resetPassword(email); authMode = 'in'; render(); $('#ae').value = email; toast('Check your email for a link to reset your password'); return; }
+      if (authMode === 'up') await cloud.signUp(f.name.value.trim(), email, pw);
+      else await cloud.signIn(email, pw);
+    } catch (e) { authFail(authErr(e)); }
+  },
   connect: async f => {
     const b = f.querySelector('button'); b.disabled = true; b.textContent = 'Connecting…';
     try { await connect(f.tok.value); toast('Sync connected'); render(); }
@@ -1253,7 +1435,9 @@ function render() {
   const d = $('#deck'); if (d) deckPos = d.scrollLeft;
   const rails = {}; document.querySelectorAll('#view .rail').forEach(x => { rails[x.id] = x.scrollLeft; });
   const focusId = document.activeElement?.id;
-  $('#view').innerHTML = VIEWS[r]();
+  const gate = cloud.enabled && !user;
+  document.body.classList.toggle('noauth', gate);
+  $('#view').innerHTML = gate ? vAuth() : VIEWS[r]();
   document.querySelectorAll('#view .rail').forEach(x => { if (rails[x.id]) x.scrollLeft = rails[x.id]; });
   for (const a of document.querySelectorAll('.tabs a')) a.setAttribute('aria-current', a.getAttribute('href') === '#' + r ? 'page' : 'false');
   document.body.classList.toggle('nodoc', !doc);
@@ -1309,9 +1493,18 @@ document.addEventListener('change', e => {
 addEventListener('hashchange', () => { if (detail) closeDetail(); render(); scrollTo(0, 0); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncNow(); work(); } });
 addEventListener('online', () => { syncNow(); work(); });
+addEventListener('offline', () => paintStatus());
 addEventListener('resize', () => paintDeck());
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 5 * 60e3);
 
-render();
-syncNow();
-work();
+if (cloud.enabled) {
+  // Show the last copy of the list straight away while sign-in is checked.
+  if (store.get(K.owner) && doc) authReady = true, user = { uid: store.get(K.owner), pending: true };
+  render();
+  startAccounts();
+  if (doc) work();
+} else {
+  render();
+  syncNow();
+  work();
+}
