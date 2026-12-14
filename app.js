@@ -2,7 +2,7 @@ import { readWorkbook, toDoc, norm } from './xlsx-import.js';
 
 // ---------- basics ----------
 const FILE = 'on-my-list.json';
-const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync' };
+const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync', tmdb: 'oml.tmdb' };
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
@@ -26,24 +26,27 @@ const rate = r => r == null ? '–' : (Math.round(r * 10) / 10).toFixed(1);
 
 let doc = store.get(K.doc);
 let cache = store.get(K.cache) || {};
+let tcache = store.get(K.tmdb) || {};
 let sync = store.get(K.sync) || {};
-const empty = () => ({ v: 1, updatedAt: 0, shows: {}, log: {} });
+const empty = () => ({ v: 1, updatedAt: 0, shows: {}, log: {}, cfg: {} });
 
 const shows = () => Object.values(doc?.shows || {}).filter(s => !s.del);
 const logs = () => Object.values(doc?.log || {}).filter(l => !l.del);
 const logsOf = sid => logs().filter(l => l.sid === sid).sort((a, b) => a.s - b.s || a.date.localeCompare(b.date));
 const lastDone = sid => logsOf(sid).reduce((m, l) => Math.max(m, l.s), doc?.shows[sid]?.seen || 0);
 const firstDate = sid => logsOf(sid).reduce((m, l) => (!m || l.date < m ? l.date : m), null);
+const byTv = tv => shows().find(s => s.tvId === tv);
+const tmdbKey = () => doc?.cfg?.tmdb || '';
 
 function touch(o) { o.mt = Date.now(); doc.updatedAt = o.mt; }
 function save(quiet) { store.set(K.doc, doc); schedulePush(); if (!quiet) render(); }
 function setShow(sid, patch) { const s = doc.shows[sid]; Object.assign(s, patch); touch(s); save(); }
 
 // ---------- what's the status of a show? ----------
-// Uses cached TVmaze data: which season is next for you, and has it aired yet?
+const ACTIVE = ['watching', 'next', 'later', 'watchlist'];
 function info(s) {
-  const done = lastDone(s.sid);
-  const want = ['watching', 'next', 'later'].includes(s.state) ? (s.season || done + 1) : done + 1;
+  const done = s.sid ? lastDone(s.sid) : 0;
+  const want = ACTIVE.includes(s.state) ? (s.season || done + 1) : done + 1;
   const c = s.tvId && cache[s.tvId];
   if (!s.tvId) return { kind: 'nomatch', want, done };
   if (!c) return { kind: 'unknown', want, done };
@@ -51,8 +54,7 @@ function info(s) {
   const seasons = c.seasons.filter(x => x[0] > 0);
   const ns = seasons.find(x => x[0] === want);
   const lastSeason = seasons.reduce((m, x) => Math.max(m, x[0]), 0);
-  const aired = seasons.filter(x => x[1] && x[1] <= t).map(x => x[0]);
-  const behind = aired.filter(n => n > done).length;
+  const behind = seasons.filter(x => x[1] && x[1] <= t && x[0] > done).length;
   if (ns && ns[1] && ns[1] <= t) return { kind: 'out', want, done, behind, airing: !!(ns[2] && ns[2] >= t), finale: ns[2], premiere: ns[1], eps: ns[3] };
   if (ns && ns[1]) return { kind: 'soon', want, done, date: ns[1] };
   if (c.next && c.next.s >= want && c.next.date) return { kind: 'soon', want, done, date: c.next.date };
@@ -73,10 +75,10 @@ function statusText(s, i = info(s)) {
     default: return 'Checking…';
   }
 }
-
 function shortStatus(s) {
   const i = info(s);
-  if (i.kind === 'out') return [i.airing ? 'Airing now' : 'Available now', net(s)].filter(Boolean).join(' · ');
+  if (i.kind === 'out') return i.airing ? 'Airing now' : 'Available';
+  if (i.kind === 'soon') return `Premieres ${fmtDate(i.date)}`;
   return statusText(s, i);
 }
 
@@ -104,22 +106,27 @@ const strip = h => h ? (new DOMParser().parseFromString(h, 'text/html').body.tex
 function slim(j) {
   const e = j._embedded || {}, n = e.nextepisode;
   return {
-    id: j.id, name: j.name, imdb: j.externals?.imdb || null, img: j.image?.medium || null,
+    id: j.id, name: j.name, imdb: j.externals?.imdb || null, img: j.image?.medium || null, big: j.image?.original || null,
     net: (j.network || j.webChannel)?.name || '', status: j.status, premiered: j.premiered, ended: j.ended,
-    genres: j.genres || [], sum: strip(j.summary).slice(0, 700), url: j.url,
+    genres: j.genres || [], sum: strip(j.summary).slice(0, 900), url: j.url,
     seasons: (e.seasons || []).map(s => [s.number, s.premiereDate, s.endDate, s.episodeOrder]),
     next: n ? { s: n.season, e: n.number, date: n.airdate } : null, checked: Date.now(),
   };
 }
-async function fetchDetails(s) {
-  const j = await tm(`/shows/${s.tvId}?embed[]=seasons&embed[]=nextepisode`);
-  if (!j) return;
-  const c = cache[s.tvId] = slim(j);
+async function fetchTv(tvId) {
+  const j = await tm(`/shows/${tvId}?embed[]=seasons&embed[]=nextepisode`);
+  if (!j) return null;
+  cache[tvId] = slim(j);
   store.set(K.cache, cache);
+  return cache[tvId];
+}
+async function fetchDetails(s) {
+  const c = await fetchTv(s.tvId);
+  if (!c) return;
   const patch = {};
   if (c.name !== s.name) patch.name = c.name;
   if (c.img !== s.img) patch.img = c.img;
-  if (c.imdb !== s.imdb) patch.imdb = c.imdb;
+  if (c.imdb && c.imdb !== s.imdb) patch.imdb = c.imdb;
   if (s.state === 'tracking' && info(s).kind === 'ended') patch.state = 'done';
   if (Object.keys(patch).length) { Object.assign(s, patch); touch(s); save(true); }
 }
@@ -128,7 +135,15 @@ const netMatch = (hint, net) => {
   if (!h || !n) return false;
   return n.includes(h) || h.includes(n) || (h === 'amazon' && n.includes('prime'));
 };
+function link(s, show, matched) {
+  Object.assign(s, { tvId: show.id, name: show.name, imdb: show.externals?.imdb || s.imdb || null, img: show.image?.medium || null, matched });
+  touch(s);
+}
 async function autoMatch(s) {
+  if (s.imdb) {
+    const exact = await tm('/lookup/shows?imdb=' + encodeURIComponent(s.imdb));
+    if (exact) { link(s, exact, 'ok'); return; }
+  }
   const q = s.q || s.name, qn = norm(q);
   const first = firstDate(s.sid);
   const res = (await tm('/search/shows?q=' + encodeURIComponent(q))) || [];
@@ -138,6 +153,7 @@ async function autoMatch(s) {
     if (norm(c.name) === qn) sc += 4;
     if (netMatch(s.hint, (c.network || c.webChannel)?.name)) sc += 6;
     if (py && first && py > +first.slice(0, 4)) sc -= 12;
+    if (s.year && py && Math.abs(py - s.year) <= 1) sc += 5;
     if (c.image) sc += 1;
     r.sc = sc;
   });
@@ -146,8 +162,53 @@ async function autoMatch(s) {
   if (!best) { s.matched = 'none'; touch(s); return; }
   const sure = (res.length === 1 || best.sc - res[1].sc >= 4) &&
     (norm(best.show.name) === qn || netMatch(s.hint, (best.show.network || best.show.webChannel)?.name));
-  Object.assign(s, { tvId: best.show.id, name: best.show.name, imdb: best.show.externals?.imdb || null, img: best.show.image?.medium || null, matched: sure ? 'auto' : 'check' });
-  touch(s);
+  link(s, best.show, sure ? 'auto' : 'check');
+}
+
+// ---------- TMDB (optional: "More like this" and wide artwork) ----------
+const TMDB = 'https://api.themoviedb.org/3';
+const TIMG = (p, size = 'w500') => p ? `https://image.tmdb.org/t/p/${size}${p}` : null;
+async function tmdb(path) {
+  const key = tmdbKey();
+  if (!key) return null;
+  const bearer = key.startsWith('eyJ');
+  const url = TMDB + path + (bearer ? '' : (path.includes('?') ? '&' : '?') + 'api_key=' + encodeURIComponent(key));
+  const r = await fetch(url, { headers: bearer ? { Authorization: 'Bearer ' + key } : {} });
+  if (r.status === 401) throw new Error('TMDB did not accept the key. Check it in Settings.');
+  if (!r.ok) return null;
+  return r.json();
+}
+const tmdbBusy = {};
+async function loadTmdb(tvId) {
+  const c = cache[tvId];
+  if (!tmdbKey() || !c || tmdbBusy[tvId]) return;
+  const t = tcache[tvId];
+  if (t && Date.now() - t.checked < 7 * 864e5) return;
+  tmdbBusy[tvId] = true;
+  try {
+    let id = t?.id;
+    if (!id && c.imdb) id = (await tmdb(`/find/${encodeURIComponent(c.imdb)}?external_source=imdb_id`))?.tv_results?.[0]?.id;
+    if (!id) id = (await tmdb(`/search/tv?query=${encodeURIComponent(c.name)}${c.premiered ? '&first_air_date_year=' + c.premiered.slice(0, 4) : ''}`))?.results?.[0]?.id;
+    if (!id) { tcache[tvId] = { none: true, checked: Date.now() }; return; }
+    const d = await tmdb(`/tv/${id}?append_to_response=recommendations,similar`);
+    if (!d) return;
+    const recs = (d.recommendations?.results?.length ? d.recommendations.results : d.similar?.results || [])
+      .filter(r => r.poster_path).slice(0, 18).map(r => ({ id: r.id, name: r.name, poster: r.poster_path, year: (r.first_air_date || '').slice(0, 4) }));
+    tcache[tvId] = { id, poster: d.poster_path, backdrop: d.backdrop_path, recs, checked: Date.now() };
+    store.set(K.tmdb, tcache);
+  } catch (e) { toast(e.message); }
+  finally { tmdbBusy[tvId] = false; if (detail && detailTv() === tvId) paintDetail(); }
+}
+async function openRec(id) {
+  toast('Opening…');
+  try {
+    const ext = await tmdb(`/tv/${id}/external_ids`);
+    let show = ext?.imdb_id ? await tm('/lookup/shows?imdb=' + encodeURIComponent(ext.imdb_id)) : null;
+    if (!show && ext?.tvdb_id) show = await tm('/lookup/shows?thetvdb=' + ext.tvdb_id);
+    if (!show) { toast('That show is not on TVmaze yet'); return; }
+    if (!cache[show.id]) await fetchTv(show.id);
+    openDetail({ tv: show.id });
+  } catch (e) { toast(e.message); }
 }
 
 // Background job: link shows to TVmaze, then refresh season info.
@@ -166,7 +227,7 @@ async function work(force = false) {
     if (toMatch.length) save();
     const maxAge = 20 * 3600e3;
     const toRefresh = shows().filter(s => s.tvId && s.state !== 'dropped' &&
-      (!cache[s.tvId] || (s.state !== 'done' && (force || Date.now() - cache[s.tvId].checked > maxAge))));
+      (!cache[s.tvId] || !cache[s.tvId].big || (s.state !== 'done' && (force || Date.now() - cache[s.tvId].checked > maxAge))));
     i = 0;
     for (const s of toRefresh) {
       status.work = `Checking for new seasons ${++i} of ${toRefresh.length}`; paintStatus();
@@ -195,7 +256,7 @@ async function gh(path, opt = {}) {
   return r.json();
 }
 function merge(a, b) {
-  const out = { v: 1, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0), shows: {}, log: {} };
+  const out = { v: 1, updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0), shows: {}, log: {}, cfg: {} };
   let aNewer = 0;
   for (const f of ['shows', 'log']) {
     const A = a[f] || {}, B = b[f] || {};
@@ -205,6 +266,8 @@ function merge(a, b) {
       else out[f][id] = y;
     }
   }
+  const ca = a.cfg || {}, cb = b.cfg || {};
+  if ((ca.mt || 0) > (cb.mt || 0)) { out.cfg = ca; aNewer++; } else out.cfg = cb;
   return [out, aNewer];
 }
 async function pullRemote() {
@@ -258,7 +321,7 @@ async function connect(token) {
   await syncNow();
 }
 
-// ---------- status line in the header ----------
+// ---------- status line ----------
 const status = { work: '', sync: '', err: '' };
 function paintStatus() {
   const el = $('#status');
@@ -267,41 +330,73 @@ function paintStatus() {
   el.textContent = msg;
   el.className = 'status' + ((status.err || sync.err) && !status.work && !status.sync ? ' bad' : '') + (msg ? '' : ' idle');
   const dot = $('#syncdot');
-  if (dot) {
-    dot.className = 'dot ' + (!sync.gistId ? 'off' : sync.err ? 'bad' : 'ok');
-    dot.title = !sync.gistId ? 'Sync is off' : sync.err ? sync.err : `Synced ${sync.last ? new Date(sync.last).toLocaleString() : ''}`;
-  }
+  if (dot) dot.className = 'dot ' + (!sync.gistId ? 'off' : sync.err ? 'bad' : 'ok');
 }
 
-// ---------- small render helpers ----------
-function poster(s, cls = '') {
-  const src = s.img || cache[s.tvId]?.img;
-  const initials = esc((s.name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase());
-  return src ? `<img class="pimg ${cls}" src="${esc(src)}" alt="" loading="lazy">` : `<span class="pimg ph ${cls}">${initials}</span>`;
+// ---------- icons ----------
+const ic = (d, extra = '') => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" ${extra}>${d}</svg>`;
+const I = {
+  x: ic('<path d="M6 6l12 12M18 6L6 18"/>'),
+  more: ic('<circle cx="5" cy="12" r="1.6" class="f"/><circle cx="12" cy="12" r="1.6" class="f"/><circle cx="19" cy="12" r="1.6" class="f"/>'),
+  home: ic('<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/>'),
+  bookmark: ic('<path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/>'),
+  search: ic('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>'),
+  chart: ic('<path d="M5 20V10M12 20V4M19 20v-7"/>'),
+  gear: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+  play: ic('<path d="M8 5l11 7-11 7z" class="f"/>'),
+  queue: ic('<path d="M4 7h11M4 12h11M4 17h7M17 14l4 3-4 3z"/>'),
+  check: ic('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
+  bell: ic('<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
+  left: ic('<path d="M15 5l-7 7 7 7"/>'),
+  right: ic('<path d="M9 5l7 7-7 7"/>'),
+  down: ic('<path d="M6 9l6 6 6-6"/>'),
+  plus: ic('<path d="M12 5v14M5 12h14"/>'),
+  minus: ic('<path d="M5 12h14"/>'),
+  sync: ic('<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/>'),
+  ext: ic('<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>'),
+};
+const STAR = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z"/></svg>';
+function stars(r, cls = '') {
+  const p = r == null ? 0 : Math.max(0, Math.min(100, r * 10));
+  return `<span class="stars ${cls}" style="--p:${p}%" role="img" aria-label="${r == null ? 'Not rated' : `Rated ${rate(r)} out of 10`}"><span class="s0">${STAR.repeat(10)}</span><span class="s1">${STAR.repeat(10)}</span></span>`;
+}
+
+// ---------- render helpers ----------
+const bigImg = s => tcache[s.tvId]?.poster ? TIMG(tcache[s.tvId].poster, 'w780') : cache[s.tvId]?.big || s.img || cache[s.tvId]?.img;
+const smallImg = s => s.img || cache[s.tvId]?.img || (tcache[s.tvId]?.poster ? TIMG(tcache[s.tvId].poster, 'w342') : null);
+const initials = n => esc((n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase());
+function pimg(s, big = false) {
+  const src = big ? bigImg(s) : smallImg(s);
+  return src ? `<img class="pimg" src="${esc(src)}" alt="" loading="lazy" decoding="async">` : `<span class="pimg ph">${initials(s.name)}</span>`;
 }
 const net = s => cache[s.tvId]?.net || s.hint || '';
 const imdbUrl = s => s.imdb ? `https://www.imdb.com/title/${encodeURIComponent(s.imdb)}/` : `https://www.imdb.com/find/?q=${encodeURIComponent(s.name)}&s=tt&ttype=tv`;
-const btn = (act, sid, label, cls = '') => `<button class="btn ${cls}" data-act="${act}" data-sid="${esc(sid)}">${label}</button>`;
+const ref = s => s.sid ? `data-sid="${esc(s.sid)}"` : `data-tv="${esc(s.tvId)}"`;
+const rail = (id, items) => `<div class="rail" id="${id}" tabindex="-1">${items}</div>`;
+const railNav = id => `<span class="rnav"><button class="gbtn sm" data-act="railPrev" data-rail="${id}" aria-label="Scroll left">${I.left}</button><button class="gbtn sm" data-act="railNext" data-rail="${id}" aria-label="Scroll right">${I.right}</button></span>`;
+const head = (title, count, extra = '') => `<div class="sh"><h2>${title}</h2>${count != null ? `<span class="count">${count}</span>` : ''}${extra}</div>`;
+function card(s, chip = '', sub = '', chipCls = '') {
+  return `<button class="rc" data-act="open" ${ref(s)}>${pimg(s, true)}${chip ? `<span class="chip ${chipCls}">${esc(chip)}</span>` : ''}
+    <span class="rcov"><b>${esc(s.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
+}
 
 // ---------- views ----------
 function vWelcome() {
-  return `<section class="hero">
-    <div class="wrap">
-      <h1>On My List</h1>
-      <p class="lead">Track the shows you're streaming, what's up next, and when your shows come back.</p>
-      <div class="two">
-        <div class="panel">
-          <h2>Import my Excel list</h2>
-          <p>Choose your <b>On My List</b> workbook. Your TV sheets from 2019 onward become your history, and the Now / Next columns become Streaming and Up Next.</p>
-          <label class="btn pri file">Choose .xlsx file<input type="file" id="xlsx" accept=".xlsx"></label>
-          <div id="importPreview"></div>
-        </div>
-        <div class="panel">
-          <h2>Already set up on another device?</h2>
-          <p>Connect GitHub sync to load your list here.</p>
-          ${syncForm()}
-          <p class="fine">Or <button class="link" data-act="startEmpty">start with an empty list</button>.</p>
-        </div>
+  return `<section class="welcome wrap">
+    <h1>On My List</h1>
+    <p class="lead">Track what you're streaming, what's up next, and when your shows come back.</p>
+    <div class="two">
+      <div class="glass panel">
+        <h2>Import my Excel list</h2>
+        <p>Choose your <b>On My List</b> workbook. Your TV sheets from 2019 onward become your history, and the Now / Next columns become Streaming and Up Next.</p>
+        <label class="btn pri file">Choose .xlsx file<input type="file" id="xlsx" accept=".xlsx"></label>
+        <div id="importPreview"></div>
+      </div>
+      <div class="glass panel">
+        <h2>Already set up on another device?</h2>
+        <p>Connect GitHub sync to load your list here.</p>
+        ${syncForm()}
+        <p class="fine">Or <button class="link" data-act="startEmpty">start with an empty list</button>.</p>
       </div>
     </div>
   </section>`;
@@ -310,8 +405,9 @@ function vWelcome() {
 function vHome() {
   if (!doc) return vWelcome();
   const all = shows();
-  const watching = all.filter(s => s.state === 'watching').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const next = all.filter(s => s.state === 'next').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const ord = (a, b) => (a.order ?? 0) - (b.order ?? 0);
+  const watching = all.filter(s => s.state === 'watching').sort(ord);
+  const next = all.filter(s => s.state === 'next').sort(ord);
   const later = all.filter(s => s.state === 'later').sort((a, b) => (a.remindAt || '').localeCompare(b.remindAt || ''));
   const due = later.filter(s => (s.remindAt || '') <= thisMonth());
   const tracked = all.filter(s => s.state === 'tracking').map(s => [s, info(s)]);
@@ -321,80 +417,115 @@ function vHome() {
   const review = all.filter(s => s.matched === 'check' || s.matched === 'none' || (!s.tvId && s.state !== 'dropped')).length;
 
   return `
-  ${due.length ? `<section class="band due"><div class="wrap">
+  <section class="stream">
+    <div class="amb" id="amb"></div>
+    <div class="wrap">${head('Streaming', watching.length, watching.length > 1 ? `<span class="rnav"><button class="gbtn sm" data-act="deckPrev" aria-label="Previous show">${I.left}</button><button class="gbtn sm" data-act="deckNext" aria-label="Next show">${I.right}</button></span>` : '')}</div>
+    ${watching.length ? `<div class="deck" id="deck" tabindex="0" aria-label="Shows you're streaming">${watching.map(s => {
+      const note = shortStatus(s);
+      return `<button class="dcard" data-act="open" data-sid="${esc(s.sid)}" data-bg="${esc(bigImg(s) || '')}">
+        ${pimg(s, true)}
+        <span class="chip">${esc(S(s.season))}</span>
+        <span class="dov"><b>${esc(s.name)}</b><small>${esc([net(s), note !== 'Available' ? note : ''].filter(Boolean).join(' · '))}</small></span>
+      </button>`;
+    }).join('')}</div>
+    <div class="dots" id="dots">${watching.map((s, k) => `<i class="${k ? '' : 'on'}"></i>`).join('')}</div>`
+    : `<p class="wrap emptynote">Nothing streaming right now. Pick something from Up Next below.</p>`}
+  </section>
+
+  ${due.length ? `<section class="wrap"><div class="glass panel due">
     <h2>Reminders</h2>
-    <ul class="rows">${due.map(s => `<li class="row">
-      <button class="pbtn sm" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}</button>
-      <div class="rt"><b>${esc(s.name)}</b><small>You asked to be reminded in ${esc(fmtMonth(s.remindAt))} · ${esc(S(s.season))} · ${esc(statusText(s))}</small></div>
-      <div class="acts">${btn('start', s.sid, 'Start')}${btn('toNext', s.sid, 'Up Next')}${btn('remind', s.sid, 'Snooze', 'ghost')}</div>
-    </li>`).join('')}</ul></div></section>` : ''}
+    ${due.map(s => `<div class="drow">
+      <button class="thumb" data-act="open" data-sid="${esc(s.sid)}">${pimg(s)}</button>
+      <div class="rt"><b>${esc(s.name)}</b><small>Reminder for ${esc(fmtMonth(s.remindAt))} · ${esc(S(s.season))} · ${esc(shortStatus(s))}</small></div>
+      <button class="btn pri sm" data-act="setst" data-st="watching" data-sid="${esc(s.sid)}">Start</button>
+    </div>`).join('')}
+  </div></section>` : ''}
 
-  <section class="band streaming"><div class="wrap">
-    <div class="sh"><h2>Streaming</h2><span class="count">${watching.length}</span></div>
-    ${watching.length ? `<div class="grid big">${watching.map(s => {
-      const i = info(s);
-      const note = i.kind === 'out' && i.airing ? `Airing · finale ${fmtDate(i.finale)}` : i.kind === 'soon' ? `Premieres ${fmtDate(i.date)}` : net(s);
-      return `<article class="card">
-        <button class="pbtn" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}<span class="badge">${esc(S(s.season))}</span></button>
-        <h3>${esc(s.name)}</h3><p class="meta">${esc(note)}</p>
-        ${btn('finish', s.sid, `Finished ${esc(S(s.season))}`, 'pri wide')}
-      </article>`;
-    }).join('')}</div>` : `<p class="emptynote">Nothing streaming right now. Start something from Up Next below.</p>`}
-  </div></section>
+  <section>
+    <div class="wrap">${head('Up Next', next.length, next.length > 1 ? `<button class="link sm" data-act="toggleOrder">${folds.order ? 'Done' : 'Edit order'}</button>${folds.order ? '' : railNav('rNext')}` : '')}</div>
+    ${!next.length ? `<p class="wrap emptynote">Your queue is empty. Add a show from Search, or from New seasons out.</p>`
+      : folds.order ? `<div class="wrap"><ol class="olist">${next.map((s, n) => `<li class="glass orow">
+        <span class="num">${n + 1}</span><span class="thumb">${pimg(s)}</span>
+        <div class="rt"><b>${esc(s.name)}</b><small>${esc(S(s.season))}</small></div>
+        <button class="gbtn" data-act="up" data-sid="${esc(s.sid)}" aria-label="Move up" ${n ? '' : 'disabled'}>${I.left}</button>
+        <button class="gbtn" data-act="down" data-sid="${esc(s.sid)}" aria-label="Move down" ${n < next.length - 1 ? '' : 'disabled'}>${I.right}</button>
+      </li>`).join('')}</ol></div>`
+      : rail('rNext', next.map((s, n) => card(s, `${n + 1} · ${S(s.season)}`, [net(s), shortStatus(s)].filter(Boolean).join(' · '))).join(''))}
+  </section>
 
-  <section class="band"><div class="wrap">
-    <div class="sh"><h2>Up Next</h2><span class="count">${next.length}</span></div>
-    ${next.length ? `<ol class="rows">${next.map((s, n) => `<li class="row">
-      <span class="num">${n + 1}</span>
-      <button class="pbtn sm" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}</button>
-      <div class="rt"><b>${esc(s.name)}</b><small>${esc(S(s.season))} · ${esc(shortStatus(s))}</small></div>
-      <div class="acts">
-        <button class="btn icon ghost" data-act="up" data-sid="${esc(s.sid)}" aria-label="Move up" ${n ? '' : 'disabled'}>↑</button>
-        <button class="btn icon ghost" data-act="down" data-sid="${esc(s.sid)}" aria-label="Move down" ${n < next.length - 1 ? '' : 'disabled'}>↓</button>
-        ${btn('start', s.sid, 'Start')}
-      </div></li>`).join('')}</ol>` : `<p class="emptynote">Your queue is empty. Add a show, or pick one from New seasons out.</p>`}
-  </div></section>
+  ${out.length ? `<section>
+    <div class="wrap">${head('New seasons out', out.length, railNav('rOut'))}</div>
+    ${rail('rOut', out.map(([s, i]) => card(s, `${S(i.want)} ${i.airing ? 'airing' : 'out'}`, i.behind > 1 ? `${i.behind} seasons to catch up` : `Premiered ${fmtDate(i.premiere)}`, 'hot')).join(''))}
+  </section>` : ''}
 
-  ${out.length ? `<section class="band"><div class="wrap">
-    <div class="sh"><h2>New seasons out</h2><span class="count">${out.length}</span></div>
-    <p class="sub">You've finished these, and a newer season is available now.</p>
-    <div class="grid out">${out.slice(0, folds.showAllOut ? out.length : 12).map(([s, i]) => `<article class="card sm">
-      <button class="pbtn" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}<span class="badge hot">${esc(S(i.want))}${i.airing ? ' airing' : ' out'}</span></button>
-      <h3>${esc(s.name)}</h3><p class="meta">${i.behind > 1 ? `${i.behind} seasons to catch up` : `Premiered ${esc(fmtDate(i.premiere))}`}</p>
-      ${btn('toNext', s.sid, 'Up Next', 'wide')}
-    </article>`).join('')}</div>
-    ${out.length > 12 ? `<div class="more"><button class="btn ghost" data-act="toggleOut">${folds.showAllOut ? 'Show fewer' : `Show all ${out.length}`}</button></div>` : ''}</div></section>` : ''}
+  ${soon.length ? `<section>
+    <div class="wrap">${head('Coming back', soon.length, railNav('rSoon'))}</div>
+    ${rail('rSoon', soon.map(([s, i]) => card(s, `${+i.date.slice(8)} ${MON[+i.date.slice(5, 7) - 1]}${i.date.slice(0, 4) !== today().slice(0, 4) ? ' ' + i.date.slice(0, 4) : ''}`, `${S(i.want)} · ${inDays(daysUntil(i.date))}`, 'blue')).join(''))}
+  </section>` : ''}
 
-  ${soon.length ? `<section class="band"><div class="wrap">
-    <div class="sh"><h2>Coming back</h2><span class="count">${soon.length}</span></div>
-    <ul class="rows">${soon.map(([s, i]) => `<li class="row">
-      <span class="date"><b>${esc(i.date.slice(8))}</b>${esc(MON[+i.date.slice(5, 7) - 1])} ${esc(i.date.slice(2, 4))}</span>
-      <button class="pbtn sm" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}</button>
-      <div class="rt"><b>${esc(s.name)}</b><small>${esc(S(i.want))} · ${esc(inDays(daysUntil(i.date)))} · ${esc(net(s))}</small></div>
-      <div class="acts">${btn('remind', s.sid, 'Remind me', 'ghost')}</div>
-    </li>`).join('')}</ul></div></section>` : ''}
+  ${later.length - due.length ? `<section>
+    <div class="wrap">${head('Remind me later', later.length - due.length, railNav('rLater'))}</div>
+    ${rail('rLater', later.filter(s => !due.includes(s)).map(s => card(s, fmtMonth(s.remindAt), `${S(s.season)} · ${shortStatus(s)}`, 'blue')).join(''))}
+  </section>` : ''}
 
-  ${later.length - due.length ? `<section class="band"><div class="wrap">
-    <div class="sh"><h2>Remind me later</h2><span class="count">${later.length - due.length}</span></div>
-    <ul class="rows">${later.filter(s => !due.includes(s)).map(s => `<li class="row">
-      <span class="date"><b>${esc(MON[+s.remindAt.slice(5, 7) - 1])}</b>${esc(s.remindAt.slice(0, 4))}</span>
-      <button class="pbtn sm" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}</button>
-      <div class="rt"><b>${esc(s.name)}</b><small>${esc(S(s.season))} · ${esc(statusText(s))}</small></div>
-      <div class="acts">${btn('remind', s.sid, 'Change', 'ghost')}</div>
-    </li>`).join('')}</ul></div></section>` : ''}
+  ${wait.length ? `<section>
+    <div class="wrap">${head('Waiting for news', wait.length, railNav('rWait'))}</div>
+    <div class="rail stories" id="rWait">${wait.map(([s, i]) => `<button class="story" data-act="open" data-sid="${esc(s.sid)}" title="${esc(s.name + ': ' + statusText(s, i))}">${pimg(s)}<span>${esc(s.name)}</span></button>`).join('')}</div>
+  </section>` : ''}
 
-  ${wait.length ? `<section class="band"><div class="wrap">
-    <details class="fold" id="fWait" ${folds.fWait ? 'open' : ''}><summary><span class="sh"><h2>Waiting for news</h2><span class="count">${wait.length}</span></span></summary>
-    <p class="sub">You're caught up on these. They move to Coming back or New seasons out by themselves when a date is announced.</p>
-    <ul class="rows tight">${wait.map(([s, i]) => `<li class="row">
-      <button class="pbtn xs" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}</button>
-      <div class="rt"><b>${esc(s.name)}</b><small>Watched to ${esc(S(i.done || 0))} · ${esc(statusText(s, i))}</small></div>
-      ${btn('open', s.sid, 'Details', 'ghost')}
-    </li>`).join('')}</ul></details></div></section>` : ''}
-
-  ${review ? `<section class="band"><div class="wrap"><p class="notice">${review} show${review > 1 ? 's' : ''} may be linked to the wrong title or need a link. <a href="#review">Check them</a></p></div></section>` : ''}
-  `;
+  ${review ? `<section class="wrap"><p class="glass notice">${review} show${review > 1 ? 's' : ''} may be linked to the wrong title or need a link. <a href="#review">Check them</a></p></section>` : ''}`;
 }
+
+function vWatchlist() {
+  if (!doc) return vWelcome();
+  const list = shows().filter(s => s.state === 'watchlist').sort((a, b) => (b.mt || 0) - (a.mt || 0));
+  return `<section class="wrap page">
+    <h1 class="pt">Watchlist</h1>
+    <p class="sub">Shows you want to try someday. Open one and tap Up Next or Streaming when you're ready.</p>
+    <div class="glass panel">
+      <h2 class="h3">Bring in your IMDb watchlist</h2>
+      <p class="fine">On IMDb, open <a href="https://www.imdb.com/list/watchlist" target="_blank" rel="noopener">Your Watchlist</a>, then the ⋯ menu → <b>Export</b>. Choose the downloaded .csv file here. TV series and mini-series are added; movies are skipped. Importing again only adds new titles.</p>
+      <label class="btn pri file">Import IMDb watchlist (.csv)<input type="file" id="imdbcsv" accept=".csv,text/csv"></label>
+      <div id="wlPreview"></div>
+    </div>
+    ${list.length ? `<div class="grid">${list.map(s => card(s, '', [cache[s.tvId]?.premiered?.slice(0, 4) || s.year, net(s)].filter(Boolean).join(' · '))).join('')}</div>`
+      : '<p class="emptynote">Nothing here yet. Import from IMDb, or use Search and tap Watchlist on a show.</p>'}
+  </section>`;
+}
+
+let searchQ = '', searchRes = null, searching = false, searchErr = '';
+function vSearch() {
+  return `<section class="wrap page">
+    <h1 class="pt">Find a show</h1>
+    <input id="addq" class="glass search" type="search" placeholder="Search for a TV show" aria-label="Search for a TV show" value="${esc(searchQ)}" autocomplete="off">
+    <div id="addres">${resultsHtml()}</div>
+  </section>`;
+}
+function resultsHtml() {
+  if (searching) return '<p class="fine">Searching…</p>';
+  if (searchErr) return `<p class="bad">${esc(searchErr)}</p>`;
+  if (!searchRes) return '<p class="fine">Tap a result to see it full screen, then choose Watchlist, Up Next or Streaming.</p>';
+  if (!searchRes.length) return '<p class="fine">No shows found.</p>';
+  return `<div class="grid">${searchRes.map(r => {
+    const c = r.show, mine = byTv(c.id);
+    const s = mine || { tvId: c.id, name: c.name, img: c.image?.medium };
+    return card(s, mine ? 'On your list' : '', [c.premiered?.slice(0, 4), (c.network || c.webChannel)?.name].filter(Boolean).join(' · '));
+  }).join('')}</div>`;
+}
+let searchTimer;
+async function runSearch(q) {
+  searchQ = q;
+  if (!q.trim()) { searchRes = null; paintResults(); return; }
+  searching = true; searchErr = ''; paintResults();
+  try {
+    const res = await tm('/search/shows?q=' + encodeURIComponent(q));
+    if (searchQ !== q) return;
+    searchRes = res || [];
+    for (const r of searchRes) if (!cache[r.show.id]) cache[r.show.id] = { ...slim(r.show), checked: 0 };
+  } catch (e) { searchErr = e instanceof TypeError ? "Couldn't reach TVmaze. Check your connection." : e.message; }
+  searching = false; paintResults();
+}
+function paintResults() { const el = $('#addres'); if (el) el.innerHTML = resultsHtml(); }
 
 function vHistory() {
   if (!doc) return vWelcome();
@@ -407,52 +538,57 @@ function vHistory() {
   const maxN = Math.max(1, ...yList.map(y => years[y].length));
   const y0 = today().slice(0, 4);
   const finished = shows().filter(s => s.state === 'done' || s.state === 'dropped').sort((a, b) => a.name.localeCompare(b.name));
-  const top = [...rated].sort((a, b) => b.rating - a.rating).slice(0, 5);
+  const top = [...rated].sort((a, b) => b.rating - a.rating).slice(0, 6);
   const name = sid => doc.shows[sid]?.name || '?';
-  return `<section class="band"><div class="wrap">
+  return `<section class="wrap page">
     <h1 class="pt">Seasons finished</h1>
     <div class="figs">
-      <div><b>${L.length}</b><span>seasons</span></div>
-      <div><b>${new Set(L.map(l => l.sid)).size}</b><span>shows</span></div>
-      <div><b>${avg ? rate(avg) : '–'}</b><span>average rating</span></div>
-      <div><b>${(years[y0] || []).length}</b><span>this year</span></div>
+      <div class="glass"><b>${L.length}</b><span>seasons</span></div>
+      <div class="glass"><b>${new Set(L.map(l => l.sid)).size}</b><span>shows</span></div>
+      <div class="glass"><b>${avg ? rate(avg) : '–'}</b><span>average rating</span></div>
+      <div class="glass"><b>${(years[y0] || []).length}</b><span>this year</span></div>
     </div>
     <div class="two">
-      <div><h2 class="h3">Seasons per year</h2>
+      <div class="glass panel"><h2 class="h3">Seasons per year</h2>
         <div class="bars">${yList.map(y => { const r = years[y].filter(l => l.rating != null); const a = r.length ? r.reduce((m, l) => m + l.rating, 0) / r.length : null;
           return `<div class="yb"><span>${esc(y)}</span><i style="width:${(years[y].length / maxN * 100).toFixed(1)}%"></i><em>${years[y].length}${a ? ` · avg ${rate(a)}` : ''}</em></div>`; }).join('')}</div></div>
-      <div><h2 class="h3">Highest rated</h2>
+      <div class="glass panel"><h2 class="h3">Highest rated</h2>
         <ol class="toplist">${top.map(l => `<li><button class="link" data-act="open" data-sid="${esc(l.sid)}">${esc(name(l.sid))} ${esc(S(l.s))}</button><b>${rate(l.rating)}</b></li>`).join('')}</ol></div>
     </div>
-    <div class="sh"><h2>All seasons</h2><input id="hq" class="search" type="search" placeholder="Filter by show" aria-label="Filter by show" value="${esc(histQ)}"></div>
-    <table class="tbl stack"><thead><tr><th>#</th><th>Show</th><th>Season</th><th>Finished</th><th>Rating</th></tr></thead>
-    <tbody id="hbody">${histRows(L)}</tbody></table>
-    ${finished.length ? `<details class="fold" id="fDone" ${folds.fDone ? 'open' : ''}><summary><span class="sh"><h2>Finished shows</h2><span class="count">${finished.length}</span></span></summary>
-      <div class="grid mini">${finished.map(s => `<button class="pbtn" data-act="open" data-sid="${esc(s.sid)}" title="${esc(s.name)}">${poster(s)}<span class="cap">${esc(s.name)}${s.state === 'dropped' ? ' · dropped' : ''}</span></button>`).join('')}</div></details>` : ''}
-  </div></section>`;
+    <div class="sh"><h2>All seasons</h2><input id="hq" class="glass search sm" type="search" placeholder="Filter by show" aria-label="Filter by show" value="${esc(histQ)}"></div>
+    <ul class="hlist" id="hbody">${histRows(L)}</ul>
+    ${finished.length ? `<details class="fold" id="fDone" ${folds.fDone ? 'open' : ''}><summary>${head('Finished shows', finished.length, `<span class="link sm">${folds.fDone ? 'Hide' : 'Show'}</span>`)}</summary>
+      <div class="grid mini">${finished.map(s => card(s, s.state === 'dropped' ? 'Dropped' : '', '')).join('')}</div></details>` : ''}
+  </section>`;
 }
 let histQ = '';
 const folds = {};
-document.addEventListener('toggle', e => { if (e.target.id) folds[e.target.id] = e.target.open; }, true);
+document.addEventListener('toggle', e => { if (e.target.id) { folds[e.target.id] = e.target.open; } }, true);
 function histRows(L) {
   const q = norm(histQ);
-  return L.filter(l => !q || norm(doc.shows[l.sid]?.name).includes(q)).map(l => `<tr data-act="editLog" data-id="${esc(l.id)}" tabindex="0">
-    <td>${l.no ? esc(l.no) : ''}</td><td>${esc(doc.shows[l.sid]?.name || '?')}</td><td>${esc(S(l.s))}</td><td>${esc(fmtDate(l.date))}</td><td><b>${rate(l.rating)}</b></td></tr>`).join('');
+  return L.filter(l => !q || norm(doc.shows[l.sid]?.name).includes(q)).slice(0, q ? 400 : 150).map(l => {
+    const s = doc.shows[l.sid] || {};
+    return `<li><button class="hrow" data-act="editLog" data-id="${esc(l.id)}">
+      <span class="thumb">${pimg(s)}</span>
+      <span class="rt"><b>${esc(s.name || '?')} <span class="mute">${esc(S(l.s))}</span></b><small>${esc(fmtDate(l.date))}${l.no ? ` · #${esc(l.no)}` : ''}</small></span>
+      <span class="hr"><b>${rate(l.rating)}</b>${STAR}</span></button></li>`;
+  }).join('');
 }
 
 function vReview() {
   if (!doc) return vWelcome();
   const rank = s => (!s.tvId ? 0 : s.matched === 'check' ? 1 : 2);
   const list = shows().filter(s => s.state !== 'dropped').sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  return `<section class="band"><div class="wrap">
+  return `<section class="wrap page">
     <h1 class="pt">Check show links</h1>
     <p class="sub">Each show is linked to a TVmaze title for posters and new-season dates. Titles marked "check" were a close call. Tap <b>Change</b> to pick the right one.</p>
-    <ul class="rows tight">${list.map(s => { const c = cache[s.tvId]; return `<li class="row">
-      <button class="pbtn xs" data-act="open" data-sid="${esc(s.sid)}">${poster(s)}</button>
+    <ul class="olist">${list.map(s => { const c = cache[s.tvId]; return `<li class="glass orow">
+      <button class="thumb" data-act="open" data-sid="${esc(s.sid)}">${pimg(s)}</button>
       <div class="rt"><b>${esc(s.name)}</b><small>${s.q && norm(s.q) !== norm(s.name) ? `Your list: “${esc(s.q)}” · ` : ''}${c ? `${esc(c.premiered?.slice(0, 4) || '')} · ${esc(c.net)}` : s.tvId ? '' : 'Not linked'}</small></div>
-      ${!s.tvId ? '<span class="tag bad">not linked</span>' : s.matched === 'check' ? '<span class="tag">check</span>' : ''}
-      <div class="acts">${s.matched === 'check' ? btn('okMatch', s.sid, 'Looks right', 'ghost') : ''}${btn('fix', s.sid, 'Change')}</div>
-    </li>`; }).join('')}</ul></div></section>`;
+      ${!s.tvId ? '<span class="chip static bad">not linked</span>' : s.matched === 'check' ? '<span class="chip static">check</span>' : ''}
+      ${s.matched === 'check' ? `<button class="btn sm" data-act="okMatch" data-sid="${esc(s.sid)}">Looks right</button>` : ''}
+      <button class="btn sm" data-act="fix" data-sid="${esc(s.sid)}">Change</button>
+    </li>`; }).join('')}</ul></section>`;
 }
 
 function syncForm() {
@@ -464,251 +600,370 @@ function syncForm() {
   </form>`;
 }
 function vSettings() {
-  return `<section class="band"><div class="wrap narrow">
+  return `<section class="wrap narrow page">
     <h1 class="pt">Settings</h1>
-    <div class="panel">
+    <div class="glass panel">
       <h2>Sync between devices</h2>
       ${sync.gistId ? `<p>Connected. Your list is saved in a secret GitHub Gist, so your phone and computer stay in step.</p>
         <p class="fine">${sync.last ? `Last synced ${esc(new Date(sync.last).toLocaleString())}` : 'Not synced yet'}${sync.err ? ` · <span class="bad">${esc(sync.err)}</span>` : ''}</p>
-        <div class="btns"><button class="btn pri" data-act="syncNow">Sync now</button><a class="btn ghost" href="https://gist.github.com/${esc(sync.gistId)}" target="_blank" rel="noopener">Open the gist</a><button class="btn ghost" data-act="disconnect">Disconnect this device</button></div>`
+        <div class="btns"><button class="btn pri" data-act="syncNow">Sync now</button><a class="btn" href="https://gist.github.com/${esc(sync.gistId)}" target="_blank" rel="noopener">Open the gist</a><button class="btn" data-act="disconnect">Disconnect this device</button></div>`
       : `<p>Your list is only on this device. Connect GitHub to sync it with your phone or computer.</p>${syncForm()}`}
     </div>
-    <div class="panel">
+    <div class="glass panel">
+      <h2>More like this</h2>
+      <p>Recommendations and wide artwork come from TMDB. Get a free key: sign up at themoviedb.org → Settings → API → request an API key (choose "Personal use"). Paste the <b>API Key</b> or the <b>API Read Access Token</b> here. It syncs to your other devices.</p>
+      <form data-form="tmdb" class="stackf">
+        <label for="tk">TMDB key</label>
+        <input id="tk" type="password" autocomplete="off" value="${esc(tmdbKey())}" placeholder="Paste your TMDB key">
+        <div class="btns"><button class="btn pri">Save key</button>${tmdbKey() ? '<button type="button" class="btn" data-act="tmdbClear">Remove key</button>' : ''}</div>
+      </form>
+    </div>
+    <div class="glass panel">
       <h2>Show info</h2>
       <p>Posters, seasons and premiere dates come from TVmaze and refresh once a day when you open the app.</p>
-      <div class="btns"><button class="btn" data-act="refreshAll">Check all shows now</button><a class="btn ghost" href="#review">Check show links</a></div>
+      <div class="btns"><button class="btn" data-act="refreshAll">Check all shows now</button><a class="btn" href="#review">Check show links</a></div>
     </div>
-    <div class="panel">
+    <div class="glass panel">
       <h2>Your data</h2>
       <p>Import the Excel workbook again (new rows are added, nothing you changed here is overwritten), or keep a backup.</p>
       <label class="btn file">Import Excel workbook<input type="file" id="xlsx" accept=".xlsx"></label>
       <div id="importPreview"></div>
-      <div class="btns"><button class="btn" data-act="export">Download backup</button><button class="btn ghost" data-act="copy">Copy backup</button>
-        <label class="btn ghost file">Restore backup<input type="file" id="restore" accept=".json,application/json"></label></div>
+      <div class="btns"><button class="btn" data-act="export">Download backup</button><button class="btn" data-act="copy">Copy backup</button>
+        <label class="btn file">Restore backup<input type="file" id="restore" accept=".json,application/json"></label></div>
       <p class="fine"><button class="link danger" data-act="wipe">Remove all data from this device</button></p>
     </div>
-  </div></section>`;
+  </section>`;
 }
 
-// ---------- sheets (pop-up panels) ----------
-let sheet = null;
-function openSheet(kind, data = {}) { sheet = { kind, ...data }; paintSheet(); }
-function closeSheet() { sheet = null; paintSheet(); }
-function paintSheet() {
-  const el = $('#sheet');
-  if (!sheet) { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('locked'); return; }
-  const body = { show: shShow, finish: shFinish, add: shAdd, remind: shRemind, editLog: shEditLog, fix: shFix }[sheet.kind]();
-  if (!body) { closeSheet(); return; }
-  el.innerHTML = `<div class="scrim" data-act="close"></div><div class="panel sheetp" role="dialog" aria-modal="true" aria-label="${esc(sheet.title || 'Details')}">
-    <button class="btn icon ghost x" data-act="close" aria-label="Close">✕</button>${body}</div>`;
+// ---------- full-screen show page ----------
+let detail = null;   // { sid } or { tv }
+let modal = null;    // { kind, ... }
+const detailShow = () => {
+  if (!detail) return null;
+  if (detail.sid) return doc.shows[detail.sid];
+  const mine = byTv(detail.tv);
+  if (mine) { detail = { sid: mine.sid, shown: detail.shown }; return mine; }
+  const c = cache[detail.tv];
+  return { tvId: detail.tv, name: c?.name || '…', img: c?.img, imdb: c?.imdb, state: 'none' };
+};
+const detailTv = () => detailShow()?.tvId;
+function openDetail(d) { detail = d; modal = null; document.body.classList.add('locked'); paintDetail(); const sc = $('#detail .dscroll'); if (sc) sc.scrollTop = 0; }
+function closeDetail() { detail = null; modal = null; document.body.classList.remove('locked'); paintDetail(); paintModal(); }
+
+const SEGS = [['watchlist', 'Watchlist', I.bookmark], ['next', 'Up Next', I.queue], ['watching', 'Streaming', I.play], ['done', 'Finished', I.check]];
+const segActive = st => ({ watchlist: 'watchlist', next: 'next', watching: 'watching', tracking: 'done', done: 'done' }[st]);
+
+function paintDetail() {
+  const el = $('#detail');
+  const s = detailShow();
+  if (!s) { el.hidden = true; el.innerHTML = ''; return; }
+  const c = cache[s.tvId], t = tcache[s.tvId];
+  if (s.tvId && (!c || !c.checked) && !detail.loading) { detail.loading = true; (s.sid ? fetchDetails(s) : fetchTv(s.tvId)).then(() => { if (detail) { detail.loading = false; paintDetail(); render(); } }).catch(() => { }); }
+  if (s.tvId && c && tmdbKey()) loadTmdb(s.tvId);
+  const i = info(s);
+  const L = s.sid ? logsOf(s.sid) : [];
+  const years = c ? `${c.premiered?.slice(0, 4) || ''}${c.ended ? '–' + c.ended.slice(0, 4) : c.premiered && c.status !== 'Ended' ? '–' : ''}` : '';
+  const act = segActive(s.state);
+  const bd = t?.backdrop ? TIMG(t.backdrop, 'w1280') : null;
+  const poster = bigImg(s);
+  const quiet = s.state === 'watching' && i.kind === 'out' && !i.airing;
+  const statusChip = quiet ? null : { out: i.airing ? 'Airing now' : `${S(i.want)} out`, soon: `${S(i.want)} · ${fmtDate(i.date)}`, ended: 'Ended' }[i.kind];
+  const stateLine = { watching: `Streaming ${S(s.season)}`, next: `Up Next · ${S(s.season)}`, later: `Reminder · ${fmtMonth(s.remindAt)}`, watchlist: 'On your watchlist', tracking: `Watched to ${S(i.done)}`, done: 'Finished', dropped: 'Not interested' }[s.state] || 'Not on your list';
+
+  // One row per season: your rating (filled stars) or empty stars for seasons not rated yet.
+  const nSeasons = Math.max(c ? c.seasons.filter(x => x[0] > 0).length : 0, ...L.map(l => l.s), s.state === 'watching' ? s.season : 0);
+  const rows = [];
+  for (let n = 1; n <= nSeasons; n++) {
+    const ls = L.filter(l => l.s === n);
+    const l = ls[ls.length - 1];
+    const cs = c?.seasons.find(x => x[0] === n);
+    const live = s.state === 'watching' && s.season === n;
+    const label = l ? `Finished ${fmtDate(l.date)}` : live ? 'Streaming now' : cs?.[1] ? (cs[1] > today() ? `Premieres ${fmtDate(cs[1])}` : `Aired ${cs[1].slice(0, 4)}${cs[3] ? ` · ${cs[3]} episodes` : ''}`) : 'Date not announced';
+    rows.push(`<li class="srow ${live ? 'live' : ''} ${l ? 'seen' : ''}">
+      <span class="sn">${esc(S(n))}</span>
+      <span class="sl">${esc(label)}</span>
+      ${l ? `<button class="sstars" data-act="editLog" data-id="${esc(l.id)}" aria-label="Edit ${esc(S(n))}">${stars(l.rating)}<b>${rate(l.rating)}</b></button>`
+        : live ? `<span class="sstars tap">${starPick(n)}</span>` : `<span class="sstars">${stars(null)}</span>`}
+    </li>`);
+  }
+
+  const keep = $('#detail .dscroll')?.scrollTop || 0;
+  const first = !detail.shown; detail.shown = true;
+  el.innerHTML = `<div class="det ${bd ? 'has-bd' : ''} ${first ? 'anim' : ''}" role="dialog" aria-modal="true" aria-label="${esc(s.name)}">
+    <div class="dbg">
+      ${poster ? `<div class="blur" style="background-image:url('${esc(poster)}')"></div>` : ''}
+      ${bd ? `<img class="bd" src="${esc(bd)}" alt="">` : ''}
+      ${poster ? `<img class="po" src="${esc(poster)}" alt="">` : `<span class="po ph">${initials(s.name)}</span>`}
+      <div class="shade"></div>
+    </div>
+    <div class="dtop">
+      <button class="gbtn" data-act="closeDetail" aria-label="Close">${I.x}</button>
+      <button class="gbtn" data-act="menu" aria-label="More options">${I.more}</button>
+    </div>
+    <div class="dscroll">
+      <div class="dhero">
+        <div class="chips">${statusChip ? `<span class="chip static ${i.kind === 'out' ? 'hot' : 'blue'}">${esc(statusChip)}</span>` : ''}<span class="chip static glassy">${esc(stateLine)}</span></div>
+        <h1>${esc(s.name)}</h1>
+        <p class="dmeta">${esc([c?.net || s.hint, years].filter(Boolean).join(' · '))}</p>
+        ${c?.genres?.length ? `<p class="dmeta sm">${esc(c.genres.slice(0, 3).join(' · '))}</p>` : ''}
+        ${quiet ? '' : `<p class="dstat">${esc(statusText(s, i))}</p>`}
+        <div class="seg glass" role="group" aria-label="List">
+          ${SEGS.map(([st, lab, icon]) => `<button data-act="setst" data-st="${st}" ${ref(s)} aria-pressed="${act === st}">${act === st ? I.check : icon}<span>${lab}</span></button>`).join('')}
+        </div>
+        <div class="drow2">
+          ${s.sid && ['watching', 'next', 'later', 'watchlist'].includes(s.state) ? `<div class="stepper glass"><button class="gbtn sm" data-act="seasonDown" data-sid="${esc(s.sid)}" aria-label="Previous season">${I.minus}</button><b>${esc(S(s.season))}</b><button class="gbtn sm" data-act="seasonUp" data-sid="${esc(s.sid)}" aria-label="Next season">${I.plus}</button></div>` : ''}
+          <button class="btn glassy ${s.state === 'later' ? 'on' : ''}" data-act="remind" ${ref(s)}>${I.bell}${s.state === 'later' ? esc(fmtMonth(s.remindAt)) : 'Remind me'}</button>
+        </div>
+        <span class="hint">${I.down}Scroll for seasons${tmdbKey() ? ' and more like this' : ''}</span>
+      </div>
+      <div class="dbody">
+        ${rows.length ? `<div class="glass panel"><h2 class="h3">Seasons</h2><ul class="slist">${rows.join('')}</ul>
+          ${s.sid ? `<button class="link sm" data-act="addLog" data-sid="${esc(s.sid)}">+ Log a season you watched</button>` : ''}</div>` : ''}
+        ${c?.sum ? `<div class="glass panel"><h2 class="h3">About</h2><p class="sum">${esc(c.sum)}</p>
+          <div class="btns"><a class="btn glassy" href="${esc(imdbUrl(s))}" target="_blank" rel="noopener">IMDb ${I.ext}</a>${c.url ? `<a class="btn glassy" href="${esc(c.url)}" target="_blank" rel="noopener">TVmaze ${I.ext}</a>` : ''}</div></div>` : ''}
+        ${moreLikeThis(s)}
+      </div>
+    </div>
+  </div>`;
+  el.hidden = false;
+  if (!first) $('#detail .dscroll').scrollTop = keep;
+}
+function starPick(n) {
+  return `<span class="stars pick" role="group" aria-label="Rate ${esc(S(n))}">${Array.from({ length: 10 }, (_, k) => `<button data-act="quickRate" data-n="${n}" data-r="${k + 1}" aria-label="${k + 1} stars">${STAR}</button>`).join('')}</span>`;
+}
+function moreLikeThis(s) {
+  if (!s.tvId) return '';
+  if (!tmdbKey()) return `<div class="glass panel"><h2 class="h3">More like this</h2><p class="fine">Add a free TMDB key in <a href="#settings">Settings</a> to see shows like this one.</p></div>`;
+  const t = tcache[s.tvId];
+  if (!t) return `<div class="glass panel"><h2 class="h3">More like this</h2><p class="fine">Loading…</p></div>`;
+  if (t.none || !t.recs?.length) return '';
+  return `<div class="mlt"><h2 class="h3">More like this</h2>${rail('rMore', t.recs.map(r => `<button class="rc" data-act="rec" data-id="${r.id}">
+    <img class="pimg" src="${esc(TIMG(r.poster, 'w342'))}" alt="" loading="lazy"><span class="rcov"><b>${esc(r.name)}</b>${r.year ? `<small>${esc(r.year)}</small>` : ''}</span></button>`).join(''))}</div>`;
+}
+
+// ---------- small dialogs over the show page ----------
+function openModal(kind, data = {}) { modal = { kind, ...data }; paintModal(); }
+function closeModal() { modal = null; paintModal(); }
+function paintModal() {
+  const el = $('#modal');
+  if (!modal) { el.hidden = true; el.innerHTML = ''; if (!detail) document.body.classList.remove('locked'); return; }
+  const body = { finish: mFinish, remind: mRemind, editLog: mEditLog, menu: mMenu, fix: mFix }[modal.kind]();
+  if (!body) { closeModal(); return; }
+  const first = !modal.shown; modal.shown = true;
+  el.innerHTML = `<div class="scrim" data-act="closeModal"></div><div class="glass mpanel ${first ? 'anim' : ''}" role="dialog" aria-modal="true">
+    <button class="gbtn x" data-act="closeModal" aria-label="Close">${I.x}</button>${body}</div>`;
   el.hidden = false;
   document.body.classList.add('locked');
   const f = el.querySelector('[autofocus]');
   if (f) f.focus();
 }
-const stateLabel = s => ({ watching: `Streaming ${S(s.season)}`, next: `Up Next · ${S(s.season)}`, later: `Remind me ${fmtMonth(s.remindAt)} · ${S(s.season)}`, tracking: 'Caught up · watching for new seasons', done: 'Finished', dropped: 'Dropped' }[s.state] || '');
-
-function shShow() {
-  const s = doc.shows[sheet.sid];
-  if (!s) return '';
-  sheet.title = s.name;
-  const c = cache[s.tvId], i = info(s), L = logsOf(s.sid);
-  if (s.tvId && !c && !sheet.loading) { sheet.loading = true; fetchDetails(s).then(() => paintSheet()).catch(() => { }); }
-  const years = c ? `${c.premiered?.slice(0, 4) || ''}${c.ended ? '–' + c.ended.slice(0, 4) : c.premiered ? '–' : ''}` : '';
-  const seasonCtl = ['watching', 'next', 'later'].includes(s.state);
-  const acts = [];
-  if (s.state === 'watching') acts.push(btn('finish', s.sid, `Finished ${S(s.season)}`, 'pri'));
-  if (s.state !== 'watching') acts.push(btn('start', s.sid, `Start streaming ${S(seasonCtl ? s.season : i.want)}`, s.state === 'done' ? '' : 'pri'));
-  if (s.state !== 'next') acts.push(btn('toNext', s.sid, 'Add to Up Next'));
-  acts.push(btn('remind', s.sid, s.state === 'later' ? 'Change reminder' : 'Remind me later'));
-  if (s.state !== 'tracking' && s.state !== 'done') acts.push(btn('toTracking', s.sid, 'Back to waiting list', 'ghost'));
-  if (s.state !== 'dropped') acts.push(btn('drop', s.sid, 'Not interested', 'ghost'));
-  return `<div class="sd">
-    <div class="sdp">${poster(s)}</div>
-    <div>
-      <h2>${esc(s.name)}</h2>
-      <p class="meta">${esc([c?.net || s.hint, years, c?.genres?.slice(0, 3).join(', ')].filter(Boolean).join(' · '))}</p>
-      <p class="state">${esc(stateLabel(s))}</p>
-      <p class="status ${i.kind}">${esc(statusText(s, i))}</p>
-      <div class="links"><a href="${esc(imdbUrl(s))}" target="_blank" rel="noopener">IMDb</a>${c?.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">TVmaze</a>` : ''}</div>
-    </div>
-  </div>
-  ${seasonCtl ? `<div class="stepper"><span>Season</span><button class="btn icon ghost" data-act="seasonDown" data-sid="${esc(s.sid)}" aria-label="Previous season">−</button><b>${esc(S(s.season))}</b><button class="btn icon ghost" data-act="seasonUp" data-sid="${esc(s.sid)}" aria-label="Next season">+</button></div>` : ''}
-  <div class="btns">${acts.join('')}</div>
-  <h3 class="h3">Your seasons</h3>
-  ${L.length ? `<ul class="slog">${L.map(l => `<li><button class="logbtn" data-act="editLog" data-id="${esc(l.id)}"><b>${esc(S(l.s))}</b><span>${esc(fmtDate(l.date))}</span><em>${rate(l.rating)}</em></button></li>`).join('')}</ul>` : '<p class="fine">No seasons logged yet.</p>'}
-  <button class="link" data-act="addLog" data-sid="${esc(s.sid)}">+ Log a season you watched</button>
-  ${c?.seasons?.length ? `<h3 class="h3">All seasons</h3><ul class="seasons">${c.seasons.filter(x => x[0] > 0).map(x => `<li class="${x[0] <= i.done ? 'seen' : ''}"><b>${esc(S(x[0]))}</b><span>${x[1] ? esc(fmtDate(x[1])) : 'date TBA'}</span><span>${x[3] ? esc(x[3]) + ' eps' : ''}</span></li>`).join('')}</ul>` : ''}
-  ${c?.sum ? `<p class="sum">${esc(c.sum)}</p>` : ''}
-  <p class="fine sdfoot"><button class="link" data-act="fix" data-sid="${esc(s.sid)}">Wrong show? Change the link</button> · <button class="link danger" data-act="remove" data-sid="${esc(s.sid)}">${sheet.confirmRemove ? 'Tap again to remove for good' : 'Remove from my list'}</button></p>`;
+function ratePicker(v) {
+  return `<div class="rpick">
+    <div class="rstars" id="rstars">${Array.from({ length: 10 }, (_, k) => `<button type="button" data-act="pickStar" data-r="${k + 1}" aria-label="${k + 1} stars" class="${v >= k + 1 ? 'on' : v > k ? 'half' : ''}">${STAR}</button>`).join('')}</div>
+    <div class="rfine"><button type="button" class="gbtn sm" data-act="nudge" data-d="-0.1" aria-label="Lower by 0.1">${I.minus}</button><output id="rto">${rate(v)}</output><button type="button" class="gbtn sm" data-act="nudge" data-d="0.1" aria-label="Raise by 0.1">${I.plus}</button></div>
+    <input type="hidden" name="rating" id="rt" value="${v}">
+  </div>`;
 }
-
-function shFinish() {
-  const s = doc.shows[sheet.sid];
-  sheet.title = `Finished ${s.name}`;
+function paintRating(v) {
+  const box = $('#rstars');
+  if (!box) return;
+  box.querySelectorAll('button').forEach((b, k) => { b.className = v >= k + 1 ? 'on' : v > k ? 'half' : ''; });
+  $('#rto').textContent = rate(v);
+  $('#rt').value = v;
+}
+function mFinish() {
+  const s = doc.shows[modal.sid];
+  const n = modal.season || s.season || info(s).want;
   const c = cache[s.tvId];
-  const n = s.season || 1, nx = n + 1;
+  const nx = n + 1;
   const nsx = c?.seasons.find(x => x[0] === nx);
   const outNext = nsx && nsx[1] && nsx[1] <= today();
   const ended = c && c.status === 'Ended' && !nsx;
   const opts = outNext
     ? [['watching', `Keep streaming ${S(nx)}`], ['next', `Put ${S(nx)} in Up Next`], ['later', 'Remind me later'], ['tracking', 'Waiting list']]
-    : ended ? [['done', 'That was the last season: mark the show finished']]
-      : [['tracking', `Watch for ${S(nx)} (I'll show it when it's announced)`], ['later', 'Remind me on a date']];
+    : ended ? [['done', 'That was the last season']]
+      : [['tracking', `Watch for ${S(nx)}`], ['later', 'Remind me on a date']];
   return `<form data-form="finish" class="stackf">
-    <div class="sd"><div class="sdp sm">${poster(s)}</div><div><h2>${esc(s.name)} ${esc(S(n))}</h2><p class="meta">${esc(nsx?.[1] ? `${S(nx)}: ${outNext ? 'out since' : 'premieres'} ${fmtDate(nsx[1])}` : statusText({ ...s, state: 'tracking' }, info({ ...s, state: 'tracking', sid: s.sid })))}</p></div></div>
-    <label for="rt">Your rating</label>
-    <div class="rate"><input id="rt" name="rating" type="range" min="1" max="10" step="0.1" value="8"><output id="rto">8.0</output></div>
+    <h2>Finished ${esc(s.name)}</h2>
+    <div class="stepper glass"><span>Season</span><button type="button" class="gbtn sm" data-act="finSeason" data-d="-1" aria-label="Previous season">${I.minus}</button><b>${esc(S(n))}</b><button type="button" class="gbtn sm" data-act="finSeason" data-d="1" aria-label="Next season">${I.plus}</button></div>
+    <label>Your rating</label>${ratePicker(modal.rating ?? 8)}
     <label for="fd">Finished on</label><input id="fd" name="date" type="date" value="${today()}" required>
-    <fieldset><legend>What next?</legend>${opts.map((o, k) => `<label class="opt"><input type="radio" name="next" value="${o[0]}" ${k ? '' : 'checked'}> ${esc(o[1])}</label>`).join('')}
+    <fieldset><legend>What next?</legend><div class="pills">${opts.map((o, k) => `<label class="pill"><input type="radio" name="next" value="${o[0]}" ${k ? '' : 'checked'}><span>${esc(o[1])}</span></label>`).join('')}</div>
     <div class="remindpick" hidden>${monthPicker(nsx?.[1]?.slice(0, 7))}</div></fieldset>
-    <button class="btn pri">Save season</button>
+    <input type="hidden" name="season" value="${n}">
+    <button class="btn pri wide">Save season</button>
   </form>`;
 }
-
 function monthPicker(def) {
   const d = def || (() => { const t = new Date(); t.setMonth(t.getMonth() + 1); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}`; })();
   const y = +d.slice(0, 4), m = +d.slice(5, 7), y0 = new Date().getFullYear();
   return `<div class="mp"><select name="rm" aria-label="Month">${MONTH_LONG.map((x, k) => `<option value="${pad(k + 1)}" ${k + 1 === m ? 'selected' : ''}>${x}</option>`).join('')}</select>
     <select name="ry" aria-label="Year">${[0, 1, 2, 3].map(k => `<option ${y0 + k === y ? 'selected' : ''}>${y0 + k}</option>`).join('')}</select></div>`;
 }
-function shRemind() {
-  const s = doc.shows[sheet.sid];
-  sheet.title = `Remind me: ${s.name}`;
+function mRemind() {
+  const s = detailShow();
   const i = info(s);
   const def = s.remindAt || (i.kind === 'soon' ? i.date.slice(0, 7) : null);
   return `<form data-form="remind" class="stackf">
-    <h2>Remind me about ${esc(s.name)}</h2>
-    <p class="meta">${esc(statusText(s, i))}</p>
+    <h2>Remind me</h2>
+    <p class="fine">${esc(s.name)} · ${esc(statusText(s, i))}</p>
     <label>When?</label>${monthPicker(def)}
     <label for="rs">Season to watch</label><input id="rs" name="season" type="number" min="1" max="99" value="${esc(s.season || i.want)}">
-    <p class="fine">It appears at the top of your home page from the 1st of that month.</p>
-    <button class="btn pri">Set reminder</button>
+    <p class="fine">It appears at the top of Home from the 1st of that month.</p>
+    <button class="btn pri wide">Set reminder</button>
   </form>`;
 }
-
-function shEditLog() {
-  const l = sheet.id ? doc.log[sheet.id] : null;
-  const sid = l ? l.sid : sheet.sid;
+function mEditLog() {
+  const l = modal.id ? doc.log[modal.id] : null;
+  const sid = l ? l.sid : modal.sid;
   const s = doc.shows[sid];
-  sheet.title = 'Season';
-  const def = l || { s: lastDone(sid) + 1, date: today(), rating: 8 };
+  const def = l || { s: lastDone(sid) + 1, date: today(), rating: null };
   return `<form data-form="log" class="stackf">
     <h2>${esc(s?.name)}</h2>
     <label for="ls">Season</label><input id="ls" name="s" type="number" min="1" max="99" value="${esc(def.s)}" required>
     <label for="ld">Finished on</label><input id="ld" name="date" type="date" value="${esc(def.date)}" required>
-    <label for="lr">Rating (1–10)</label><input id="lr" name="rating" type="number" min="1" max="10" step="0.1" value="${esc(def.rating ?? '')}" inputmode="decimal">
-    <div class="btns"><button class="btn pri">Save</button>${l ? `<button type="button" class="btn ghost danger" data-act="delLog" data-id="${esc(l.id)}">Delete this season</button>` : ''}</div>
+    <label>Rating</label>${ratePicker(def.rating ?? 8)}
+    <div class="btns"><button class="btn pri">Save</button>${l ? `<button type="button" class="btn danger" data-act="delLog" data-id="${esc(l.id)}">Delete this season</button>` : ''}</div>
   </form>`;
 }
-
-function shAdd() {
-  sheet.title = 'Add a show';
-  if (sheet.pick) {
-    const r = sheet.pick;
-    return `<form data-form="add" class="stackf">
-      <div class="sd"><div class="sdp sm">${r.image?.medium ? `<img class="pimg" src="${esc(r.image.medium)}" alt="">` : ''}</div>
-      <div><h2>${esc(r.name)}</h2><p class="meta">${esc([(r.network || r.webChannel)?.name, r.premiered?.slice(0, 4), r.status].filter(Boolean).join(' · '))}</p></div></div>
-      <fieldset><legend>Put it in</legend>
-        <label class="opt"><input type="radio" name="state" value="watching"> Streaming now</label>
-        <label class="opt"><input type="radio" name="state" value="next" checked> Up Next</label>
-        <label class="opt"><input type="radio" name="state" value="later"> Remind me later</label>
-        <label class="opt"><input type="radio" name="state" value="tracking"> I'm caught up, watch for new seasons</label>
-        <div class="remindpick" hidden>${monthPicker()}</div>
-      </fieldset>
-      <label for="as">Season <span class="fine">(for “caught up”: the last season you watched)</span></label><input id="as" name="season" type="number" min="1" max="99" value="1">
-      <div class="btns"><button class="btn pri">Add show</button><button type="button" class="btn ghost" data-act="unpick">Back to results</button></div>
-    </form>`;
-  }
-  return `<h2>${sheet.fixSid ? 'Change the linked show' : 'Add a show'}</h2>
-    <input id="addq" class="search" type="search" placeholder="Search for a TV show" aria-label="Search for a TV show" value="${esc(sheet.q || '')}" autofocus>
-    <ul class="results" id="addres">${resultsHtml()}</ul>`;
+function mMenu() {
+  const s = detailShow();
+  return `<h2>${esc(s.name)}</h2><div class="menu">
+    <a class="btn wide" href="${esc(imdbUrl(s))}" target="_blank" rel="noopener">Open on IMDb ${I.ext}</a>
+    ${cache[s.tvId]?.url ? `<a class="btn wide" href="${esc(cache[s.tvId].url)}" target="_blank" rel="noopener">Open on TVmaze ${I.ext}</a>` : ''}
+    ${s.sid ? `<button class="btn wide" data-act="fix" data-sid="${esc(s.sid)}">Wrong show? Change the link</button>
+    ${s.state !== 'tracking' && s.state !== 'done' ? `<button class="btn wide" data-act="setst" data-st="tracking" data-sid="${esc(s.sid)}">Move to waiting list</button>` : ''}
+    ${s.state !== 'dropped' ? `<button class="btn wide" data-act="setst" data-st="dropped" data-sid="${esc(s.sid)}">Not interested</button>` : ''}
+    <button class="btn wide danger" data-act="remove" data-sid="${esc(s.sid)}">${modal.confirmRemove ? 'Tap again to remove for good' : 'Remove from my list'}</button>` : ''}
+  </div>`;
 }
-function shFix() { sheet.fixSid = sheet.sid; sheet.q = sheet.q ?? doc.shows[sheet.sid]?.q ?? doc.shows[sheet.sid]?.name; if (!sheet.results && !sheet.searching) runSearch(sheet.q); return shAdd(); }
-function resultsHtml() {
-  if (sheet.searching) return '<li class="fine">Searching…</li>';
-  if (sheet.err) return `<li class="bad">${esc(sheet.err)}</li>`;
-  if (!sheet.results) return '';
-  if (!sheet.results.length) return '<li class="fine">No shows found.</li>';
-  return sheet.results.map((r, k) => { const c = r.show; return `<li><button class="res" data-act="pick" data-k="${k}">
+let fixQ = '', fixRes = null;
+function mFix() {
+  const s = doc.shows[modal.sid];
+  if (!modal.started) { modal.started = true; fixQ = s.q || s.name; runFix(fixQ); }
+  return `<h2>Change the linked show</h2>
+    <input id="fixq" class="search" type="search" value="${esc(fixQ)}" aria-label="Search for the right show" autofocus>
+    <ul class="results" id="fixres">${fixHtml()}</ul>`;
+}
+function fixHtml() {
+  if (!fixRes) return '<li class="fine">Searching…</li>';
+  if (!fixRes.length) return '<li class="fine">No shows found.</li>';
+  return fixRes.map((r, k) => { const c = r.show; return `<li><button class="res" data-act="fixPick" data-k="${k}">
     ${c.image?.medium ? `<img class="pimg" src="${esc(c.image.medium)}" alt="" loading="lazy">` : '<span class="pimg ph"></span>'}
     <span><b>${esc(c.name)}</b><small>${esc([c.premiered?.slice(0, 4), (c.network || c.webChannel)?.name, c.status].filter(Boolean).join(' · '))}</small></span></button></li>`; }).join('');
 }
-let searchTimer;
-async function runSearch(q) {
-  if (!sheet) return;
-  sheet.q = q;
-  if (!q.trim()) { sheet.results = null; repaintResults(); return; }
-  sheet.searching = true; sheet.err = ''; repaintResults();
-  try {
-    const res = await tm('/search/shows?q=' + encodeURIComponent(q));
-    if (sheet && sheet.q === q) { sheet.results = res || []; sheet.searching = false; repaintResults(); }
-  } catch (e) { if (sheet) { sheet.searching = false; sheet.err = e.message; repaintResults(); } }
+let fixTimer;
+async function runFix(q) {
+  fixQ = q; fixRes = null;
+  const el = $('#fixres'); if (el) el.innerHTML = fixHtml();
+  try { const r = await tm('/search/shows?q=' + encodeURIComponent(q)); if (fixQ === q) { fixRes = r || []; const e2 = $('#fixres'); if (e2) e2.innerHTML = fixHtml(); } } catch { fixRes = []; }
 }
-function repaintResults() { const el = $('#addres'); if (el) el.innerHTML = resultsHtml(); else paintSheet(); }
 
 // ---------- actions ----------
 function nextOrder() { return Math.max(0, ...shows().map(s => s.order ?? 0)) + 1; }
+function ensureShow({ sid, tv }) {
+  if (sid) return doc.shows[sid];
+  const mine = byTv(+tv);
+  if (mine) return mine;
+  const c = cache[tv] || {};
+  const nsid = 'tm' + tv;
+  if (doc.shows[nsid]) { doc.shows[nsid].del = false; return doc.shows[nsid]; }
+  doc.shows[nsid] = { sid: nsid, tvId: +tv, name: c.name, q: c.name, img: c.img || null, imdb: c.imdb || null, hint: c.net || '', state: 'none', season: 1, matched: 'ok' };
+  return doc.shows[nsid];
+}
+function setState(s, st) {
+  const i = info(s);
+  const season = ['next', 'later', 'watching', 'watchlist'].includes(s.state) ? (s.season || i.want) : i.want;
+  const patch = { state: st, season };
+  if (st === 'watching' || st === 'next') patch.order = nextOrder();
+  Object.assign(s, patch); touch(s);
+  if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown };
+  save();
+  if (detail) paintDetail();
+}
+const LABEL = { watchlist: 'on your watchlist', next: 'in Up Next', watching: 'streaming', tracking: 'on the waiting list', dropped: 'marked not interested' };
 const actions = {
-  close: closeSheet,
-  toggleOut: () => { folds.showAllOut = !folds.showAllOut; render(); },
-  open: ({ sid }) => openSheet('show', { sid }),
-  finish: ({ sid }) => openSheet('finish', { sid }),
-  remind: ({ sid }) => openSheet('remind', { sid }),
-  fix: ({ sid }) => openSheet('fix', { sid }),
-  addLog: ({ sid }) => openSheet('editLog', { sid }),
-  editLog: ({ id }) => openSheet('editLog', { id }),
-  start: ({ sid }) => { const s = doc.shows[sid]; const season = ['next', 'later', 'watching'].includes(s.state) ? s.season : info(s).want; setShow(sid, { state: 'watching', season, order: nextOrder() }); if (sheet) closeSheet(); toast(`Streaming ${s.name} ${S(season)}`); },
-  toNext: ({ sid }) => { const s = doc.shows[sid]; const season = ['later', 'watching'].includes(s.state) ? s.season : info(s).want; setShow(sid, { state: 'next', season, order: nextOrder() }); if (sheet) closeSheet(); toast(`${s.name} added to Up Next`); },
-  toTracking: ({ sid }) => { setShow(sid, { state: 'tracking' }); closeSheet(); },
-  drop: ({ sid }) => { setShow(sid, { state: 'dropped' }); closeSheet(); toast('Moved to Finished shows as dropped'); },
-  okMatch: ({ sid }) => setShow(sid, { matched: 'ok' }),
-  seasonUp: ({ sid }) => { setShow(sid, { season: (doc.shows[sid].season || 1) + 1 }); paintSheet(); },
-  seasonDown: ({ sid }) => { setShow(sid, { season: Math.max(1, (doc.shows[sid].season || 1) - 1) }); paintSheet(); },
-  up: ({ sid }) => reorder(sid, -1),
-  down: ({ sid }) => reorder(sid, 1),
-  remove: ({ sid }) => {
-    if (!sheet.confirmRemove) { sheet.confirmRemove = true; paintSheet(); return; }
-    const s = doc.shows[sid]; s.del = true; touch(s);
-    for (const l of logs().filter(l => l.sid === sid)) { l.del = true; touch(l); }
-    closeSheet(); save(); toast(`${s.name} removed`);
-  },
-  delLog: ({ id }) => { const l = doc.log[id]; l.del = true; touch(l); closeSheet(); save(); toast('Season deleted'); },
-  pick: ({ k }) => {
-    const r = sheet.results[+k].show;
-    if (sheet.fixSid) {
-      const s = doc.shows[sheet.fixSid];
-      Object.assign(s, { tvId: r.id, name: r.name, img: r.image?.medium || null, imdb: r.externals?.imdb || null, matched: 'ok' });
-      touch(s); save();
-      const sid = s.sid; openSheet('show', { sid });
-      fetchDetails(s).then(() => { render(); paintSheet(); }).catch(() => { });
+  closeDetail, closeModal,
+  open: ({ sid, tv }) => openDetail(sid ? { sid } : { tv: +tv }),
+  setst: ({ sid, tv, st }) => {
+    if (!doc) { doc = empty(); }
+    const s = ensureShow({ sid, tv });
+    if (st === 'done') {
+      if (s.state === 'tracking' || s.state === 'done') return;
+      if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown };
+      openModal('finish', { sid: s.sid });
       return;
     }
-    const existing = shows().find(s => s.tvId === r.id);
-    if (existing) { openSheet('show', { sid: existing.sid }); toast('Already on your list'); return; }
-    sheet.pick = r; paintSheet();
+    if (s.state === st) return;
+    setState(s, st);
+    if (modal?.kind === 'menu') closeModal();
+    toast(`${s.name} is ${LABEL[st]}`);
   },
-  unpick: () => { sheet.pick = null; paintSheet(); },
-  add: () => openSheet('add'),
+  finSeason: ({ d }) => { const s = doc.shows[modal.sid]; modal.season = Math.max(1, (modal.season || s.season || info(s).want) + +d); modal.rating = +$('#rt').value; paintModal(); },
+  quickRate: ({ n, r }) => openModal('finish', { sid: detail.sid, season: +n, rating: +r }),
+  pickStar: ({ r }) => paintRating(+r),
+  nudge: ({ d }) => paintRating(Math.min(10, Math.max(1, Math.round((+$('#rt').value + +d) * 10) / 10))),
+  remind: ({ sid, tv }) => { const s = ensureShow({ sid, tv }); if (!s.mt) touch(s); if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown }; openModal('remind'); },
+  menu: () => openModal('menu'),
+  fix: ({ sid }) => openModal('fix', { sid }),
+  fixPick: ({ k }) => {
+    const r = fixRes[+k].show, s = doc.shows[modal.sid];
+    link(s, r, 'ok'); save();
+    closeModal();
+    fetchDetails(s).then(() => { render(); if (detail) paintDetail(); }).catch(() => { });
+    toast(`Linked to ${r.name}`);
+  },
+  addLog: ({ sid }) => openModal('editLog', { sid }),
+  editLog: ({ id }) => openModal('editLog', { id }),
+  okMatch: ({ sid }) => setShow(sid, { matched: 'ok' }),
+  seasonUp: ({ sid }) => { setShow(sid, { season: (doc.shows[sid].season || 1) + 1 }); paintDetail(); },
+  seasonDown: ({ sid }) => { setShow(sid, { season: Math.max(1, (doc.shows[sid].season || 1) - 1) }); paintDetail(); },
+  up: ({ sid }) => reorder(sid, -1),
+  down: ({ sid }) => reorder(sid, 1),
+  toggleOrder: () => { folds.order = !folds.order; render(); },
+  railPrev: ({ rail: id }) => { const r = $('#' + id); r?.scrollBy({ left: -r.clientWidth * 0.8, behavior: 'smooth' }); },
+  railNext: ({ rail: id }) => { const r = $('#' + id); r?.scrollBy({ left: r.clientWidth * 0.8, behavior: 'smooth' }); },
+  deckPrev: () => deckGo(-1),
+  deckNext: () => deckGo(1),
+  rec: ({ id }) => openRec(id),
+  remove: ({ sid }) => {
+    if (!modal.confirmRemove) { modal.confirmRemove = true; paintModal(); return; }
+    const s = doc.shows[sid]; s.del = true; touch(s);
+    for (const l of logs().filter(l => l.sid === sid)) { l.del = true; touch(l); }
+    closeDetail(); save(); toast(`${s.name} removed`);
+  },
+  delLog: ({ id }) => { const l = doc.log[id]; l.del = true; touch(l); closeModal(); save(); if (detail) paintDetail(); toast('Season deleted'); },
   startEmpty: () => { doc = empty(); doc.updatedAt = Date.now(); save(); },
   syncNow: () => syncNow(),
   disconnect: () => { sync = {}; store.del(K.sync); render(); },
   refreshAll: () => work(true),
+  tmdbClear: () => { doc.cfg = { tmdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('TMDB key removed'); },
   export: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' })); a.download = `on-my-list-backup-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
   copy: async () => { try { await navigator.clipboard.writeText(JSON.stringify(doc)); toast('Backup copied'); } catch { toast('Copy was blocked by the browser'); } },
   wipe: ({ el }) => {
-    if (el.dataset.sure) { store.del(K.doc); store.del(K.cache); store.del(K.sync); doc = null; cache = {}; sync = {}; location.hash = '#home'; render(); return; }
+    if (el.dataset.sure) { store.del(K.doc); store.del(K.cache); store.del(K.sync); store.del(K.tmdb); doc = null; cache = {}; tcache = {}; sync = {}; location.hash = '#home'; render(); return; }
     el.dataset.sure = '1'; el.textContent = 'Tap again to remove everything from this device';
   },
   doImport: () => {
     if (!pendingImport) return;
     const [m] = doc ? merge(doc, pendingImport.doc) : [pendingImport.doc];
-    // Keep the existing document's newer copies; only add what's missing.
-    if (doc) { for (const f of ['shows', 'log']) for (const [id, v] of Object.entries(doc[f])) m[f][id] = v; }
+    if (doc) { for (const f of ['shows', 'log']) for (const [id, v] of Object.entries(doc[f])) m[f][id] = v; m.cfg = doc.cfg || {}; }
     m.updatedAt = Date.now();
     doc = m; pendingImport = null;
     location.hash = '#home'; save();
     toast('Imported. Finding posters and season info…');
+    work();
+  },
+  doWatchlist: () => {
+    if (!pendingWl) return;
+    let n = 0;
+    for (const w of pendingWl.add) {
+      const sid = 'im' + w.imdb;
+      doc.shows[sid] = { sid, imdb: w.imdb, name: w.title, q: w.title, year: w.year, hint: '', state: 'watchlist', season: 1, del: false };
+      touch(doc.shows[sid]); n++;
+    }
+    pendingWl = null; save();
+    toast(`${n} show${n === 1 ? '' : 's'} added to your watchlist`);
     work();
   },
 };
@@ -740,6 +995,39 @@ async function handleXlsx(file) {
   }
 }
 
+// IMDb watchlist export (.csv): Const, Title, Title Type, Year …
+function parseCSV(t) {
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) { if (c === '"') { if (t[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && t[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+let pendingWl = null;
+async function handleImdbCsv(file) {
+  const box = $('#wlPreview');
+  try {
+    const rows = parseCSV((await file.text()).replace(/^﻿/, ''));
+    const H = (rows.shift() || []).map(h => h.trim().toLowerCase());
+    const col = n => H.indexOf(n);
+    const ci = col('const'), ti = col('title'), ty = col('title type'), yi = col('year');
+    if (ci < 0 || ti < 0) throw new Error('This does not look like an IMDb watchlist export.');
+    const items = rows.map(r => ({ imdb: (r[ci] || '').trim(), title: (r[ti] || '').trim(), type: ty >= 0 ? (r[ty] || '').trim() : '', year: yi >= 0 ? +r[yi] || null : null })).filter(x => /^tt\d+$/.test(x.imdb));
+    const tv = items.filter(x => /tv\s*(mini[\s-]*)?series/i.test(x.type));
+    const have = new Set(shows().map(s => s.imdb).filter(Boolean));
+    const add = tv.filter(x => !have.has(x.imdb));
+    pendingWl = { add };
+    box.innerHTML = `<div class="preview"><p>Found <b>${tv.length}</b> TV show${tv.length === 1 ? '' : 's'}${items.length - tv.length ? ` (${items.length - tv.length} movie${items.length - tv.length === 1 ? '' : 's'} and other titles skipped)` : ''}. ${tv.length - add.length ? `${tv.length - add.length} already on your list. ` : ''}<b>${add.length}</b> new.</p>
+      ${add.length ? `<p class="fine">${add.slice(0, 12).map(x => esc(x.title)).join(', ')}${add.length > 12 ? '…' : ''}</p><button class="btn pri" data-act="doWatchlist">Add ${add.length} to my watchlist</button>` : ''}</div>`;
+  } catch (e) { pendingWl = null; box.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+}
+
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg; t.hidden = false;
@@ -753,8 +1041,14 @@ const forms = {
     try { await connect(f.tok.value); toast('Sync connected'); render(); }
     catch (e) { sync = {}; store.del(K.sync); b.disabled = false; b.textContent = 'Connect sync'; toast(e.message); }
   },
+  tmdb: f => {
+    if (!doc) doc = empty();
+    doc.cfg = { ...(doc.cfg || {}), tmdb: f.tk.value.trim(), mt: Date.now() };
+    doc.updatedAt = doc.cfg.mt; tcache = {}; store.set(K.tmdb, tcache);
+    save(); toast('TMDB key saved');
+  },
   finish: f => {
-    const s = doc.shows[sheet.sid], n = s.season || 1;
+    const s = doc.shows[modal.sid], n = +f.season.value || 1;
     const id = 'l' + uid();
     doc.log[id] = { id, sid: s.sid, s: n, date: f.date.value, rating: +f.rating.value, mt: 0 };
     touch(doc.log[id]);
@@ -763,44 +1057,83 @@ const forms = {
     if (nx === 'later') patch.remindAt = `${f.ry.value}-${f.rm.value}`;
     if (nx === 'watching' || nx === 'next') patch.order = nextOrder();
     Object.assign(s, patch); touch(s);
-    closeSheet(); save();
+    closeModal(); save(); if (detail) paintDetail();
     toast(`${s.name} ${S(n)} rated ${rate(+f.rating.value)}`);
   },
-  remind: f => { setShow(sheet.sid, { state: 'later', remindAt: `${f.ry.value}-${f.rm.value}`, season: Math.max(1, +f.season.value || 1) }); closeSheet(); toast(`Reminder set for ${fmtMonth(`${f.ry.value}-${f.rm.value}`)}`); },
-  log: f => {
-    const old = sheet.id ? doc.log[sheet.id] : null;
-    const id = old ? old.id : 'l' + uid();
-    const rating = f.rating.value === '' ? null : Math.min(10, Math.max(1, +f.rating.value));
-    doc.log[id] = { ...(old || { id, sid: sheet.sid }), s: Math.max(1, +f.s.value), date: f.date.value, rating };
-    touch(doc.log[id]);
-    const sid = doc.log[id].sid;
-    openSheet('show', { sid }); save();
+  remind: f => {
+    const s = detailShow();
+    Object.assign(s, { state: 'later', remindAt: `${f.ry.value}-${f.rm.value}`, season: Math.max(1, +f.season.value || 1) }); touch(s);
+    closeModal(); save(); paintDetail();
+    toast(`Reminder set for ${fmtMonth(`${f.ry.value}-${f.rm.value}`)}`);
   },
-  add: f => {
-    const r = sheet.pick, sid = 'tm' + r.id;
-    const st = f.state.value;
-    doc.shows[sid] = { sid, tvId: r.id, name: r.name, q: r.name, img: r.image?.medium || null, imdb: r.externals?.imdb || null,
-      hint: (r.network || r.webChannel)?.name || '', state: st, season: Math.max(1, +f.season.value || 1), order: nextOrder(), matched: 'ok', del: false };
-    if (st === 'later') doc.shows[sid].remindAt = `${f.ry.value}-${f.rm.value}`;
-    if (st === 'tracking') doc.shows[sid].seen = Math.max(0, +f.season.value || 0);
-    touch(doc.shows[sid]);
-    closeSheet(); save();
-    toast(`${r.name} added`);
-    fetchDetails(doc.shows[sid]).then(render).catch(() => { });
+  log: f => {
+    const old = modal.id ? doc.log[modal.id] : null;
+    const id = old ? old.id : 'l' + uid();
+    doc.log[id] = { ...(old || { id, sid: modal.sid }), s: Math.max(1, +f.s.value), date: f.date.value, rating: +f.rating.value };
+    touch(doc.log[id]);
+    closeModal(); save(); if (detail) paintDetail();
   },
 };
 
+// ---------- streaming deck ----------
+function deckGo(dir) {
+  const d = $('#deck');
+  if (!d) return;
+  const cards = [...d.children];
+  const k = Math.max(0, Math.min(cards.length - 1, deckIndex() + dir));
+  d.scrollTo({ left: cards[k].offsetLeft - (d.clientWidth - cards[k].offsetWidth) / 2, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+function deckIndex() {
+  const d = $('#deck');
+  if (!d) return 0;
+  const mid = d.scrollLeft + d.clientWidth / 2;
+  let best = 0, bd = Infinity;
+  [...d.children].forEach((c, k) => { const dist = Math.abs(c.offsetLeft + c.offsetWidth / 2 - mid); if (dist < bd) { bd = dist; best = k; } });
+  return best;
+}
+let deckRaf = 0, deckBg = '';
+function paintDeck() {
+  const d = $('#deck');
+  if (!d) return;
+  const mid = d.scrollLeft + d.clientWidth / 2;
+  [...d.children].forEach(c => {
+    const t = Math.min(1, Math.abs(c.offsetLeft + c.offsetWidth / 2 - mid) / c.offsetWidth);
+    c.style.transform = `scale(${1 - t * 0.14})`;
+    c.style.opacity = 1 - t * 0.45;
+  });
+  const k = deckIndex();
+  document.querySelectorAll('#dots i').forEach((x, j) => x.classList.toggle('on', j === k));
+  const bg = d.children[k]?.dataset.bg || '';
+  if (bg !== deckBg) { deckBg = bg; const a = $('#amb'); if (a) a.style.backgroundImage = bg ? `url("${bg.replace(/"/g, '%22')}")` : ''; }
+}
+function bindDeck() {
+  const d = $('#deck');
+  deckBg = '';
+  if (!d) return;
+  d.addEventListener('scroll', () => { cancelAnimationFrame(deckRaf); deckRaf = requestAnimationFrame(paintDeck); }, { passive: true });
+  d.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') { e.preventDefault(); deckGo(-1); } if (e.key === 'ArrowRight') { e.preventDefault(); deckGo(1); } });
+  if (deckPos) d.scrollLeft = deckPos;
+  paintDeck();
+}
+let deckPos = 0;
+
 // ---------- rendering & routing ----------
-const VIEWS = { home: vHome, history: vHistory, review: vReview, settings: vSettings };
+const VIEWS = { home: vHome, watchlist: vWatchlist, search: vSearch, history: vHistory, review: vReview, settings: vSettings };
 const route = () => { const h = location.hash.slice(1); return VIEWS[h] ? h : 'home'; };
 function render() {
   const r = route();
   const y = scrollY;
+  const d = $('#deck'); if (d) deckPos = d.scrollLeft;
+  const rails = {}; document.querySelectorAll('#view .rail').forEach(x => { rails[x.id] = x.scrollLeft; });
+  const focusId = document.activeElement?.id;
   $('#view').innerHTML = VIEWS[r]();
-  for (const a of document.querySelectorAll('nav a')) a.setAttribute('aria-current', a.getAttribute('href') === '#' + r ? 'page' : 'false');
-  $('#addBtn').hidden = !doc;
+  document.querySelectorAll('#view .rail').forEach(x => { if (rails[x.id]) x.scrollLeft = rails[x.id]; });
+  for (const a of document.querySelectorAll('.tabs a')) a.setAttribute('aria-current', a.getAttribute('href') === '#' + r ? 'page' : 'false');
+  document.body.classList.toggle('nodoc', !doc);
   paintStatus();
+  bindDeck();
   scrollTo(0, y);
+  if (focusId === 'addq' || focusId === 'hq') { const f = $('#' + focusId); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
 }
 
 document.addEventListener('click', e => {
@@ -812,8 +1145,7 @@ document.addEventListener('click', e => {
   fn({ ...el.dataset, el });
 });
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && sheet) closeSheet();
-  if (e.key === 'Enter' && e.target.matches('tr[data-act]')) e.target.click();
+  if (e.key === 'Escape') { if (modal) closeModal(); else if (detail) closeDetail(); }
 });
 document.addEventListener('submit', e => {
   const f = e.target.closest('form[data-form]');
@@ -824,21 +1156,23 @@ document.addEventListener('submit', e => {
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'addq') { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(t.value), 350); }
+  if (t.id === 'fixq') { clearTimeout(fixTimer); fixTimer = setTimeout(() => runFix(t.value), 350); }
   if (t.id === 'hq') { histQ = t.value; const L = logs().sort((a, b) => b.date.localeCompare(a.date) || b.s - a.s); $('#hbody').innerHTML = histRows(L); }
-  if (t.id === 'rt') $('#rto').textContent = rate(+t.value);
 });
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'xlsx' && t.files[0]) handleXlsx(t.files[0]);
+  if (t.id === 'imdbcsv' && t.files[0]) handleImdbCsv(t.files[0]);
   if (t.id === 'restore' && t.files[0]) t.files[0].text().then(txt => {
     try { const d = JSON.parse(txt); if (!d.shows || !d.log) throw 0; [doc] = merge(doc || empty(), d); doc.updatedAt = Date.now(); save(); toast('Backup restored'); work(); }
     catch { toast('That file is not an On My List backup'); }
   });
-  if (t.name === 'next' || t.name === 'state') { const p = t.form.querySelector('.remindpick'); if (p) p.hidden = t.value !== 'later'; }
+  if (t.name === 'next') { const p = t.form.querySelector('.remindpick'); if (p) p.hidden = t.value !== 'later'; }
 });
-addEventListener('hashchange', () => { closeSheet(); render(); scrollTo(0, 0); });
+addEventListener('hashchange', () => { if (detail) closeDetail(); render(); scrollTo(0, 0); });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { syncNow(); work(); } });
 addEventListener('online', () => { syncNow(); work(); });
+addEventListener('resize', () => paintDeck());
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 5 * 60e3);
 
 render();

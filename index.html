@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>On My List</title>
 <meta name="description" content="A personal TV tracker: what you're streaming, what's up next, season ratings, and when your shows come back.">
-<meta name="theme-color" content="#5c0f1f">
+<meta name="theme-color" content="#070707">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="On My List">
 <link rel="manifest" href="manifest.webmanifest">
@@ -14,24 +15,24 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <div class="wrap bar">
-    <a class="brand" href="#home">On My List</a>
-    <nav aria-label="Main">
-      <a href="#home">Home</a>
-      <a href="#history">History</a>
-      <a href="#settings">Settings <span id="syncdot" class="dot off"></span></a>
-    </nav>
-    <button id="addBtn" class="btn pri" data-act="add" hidden>+ Add show</button>
-  </div>
-  <p id="status" class="status idle" role="status" aria-live="polite"></p>
+<header class="top wrap">
+  <a class="brand" href="#home">On My List</a>
+  <a class="gbtn" href="#settings" aria-label="Settings and sync"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></svg><span id="syncdot" class="dot off"></span></a>
 </header>
+<p id="status" class="status idle" role="status" aria-live="polite"></p>
 <main id="view"><p class="wrap fine">Loading…</p></main>
-<div id="sheet" hidden></div>
+<nav class="tabs glass" aria-label="Main">
+  <a href="#home"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg><span>Home</span></a>
+  <a href="#watchlist"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/></svg><span>Watchlist</span></a>
+  <a href="#search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg><span>Search</span></a>
+  <a href="#history"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg><span>History</span></a>
+</nav>
+<div id="detail" hidden></div>
+<div id="modal" hidden></div>
 <div id="toast" class="toast" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body>

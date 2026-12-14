@@ -2,10 +2,11 @@
 
 A personal TV tracker that works on desktop and phone.
 
-- **Streaming**: what you're watching now. Tap **Finished S0X** to rate the season (1–10) and choose what's next.
-- **Up Next**: your queue, in order.
-- **New seasons out / Coming back / Waiting for news**: shows you've caught up on, sorted by live status from [TVmaze](https://www.tvmaze.com) (posters, premiere dates, ended or still running). Every show links to its IMDb page.
-- **Remind me later**: pick a month, and the show comes back to the top of Home that month.
+- **Streaming**: a card deck of what you're watching now. Swipe, or use the arrows, to browse.
+- **Show page**: tap any poster and it opens full screen. The Watchlist / Up Next / Streaming / Finished buttons show where the show is and move it. Each season has 10 stars: filled with your rating once finished, empty while streaming. Tap a star on the season you're streaming to rate it and mark it finished.
+- **Up Next / New seasons out / Coming back / Waiting for news / Remind me later**: rows on Home, sorted by live status from [TVmaze](https://www.tvmaze.com). Every show links to its IMDb page.
+- **Watchlist**: import your IMDb watchlist export (.csv). TV series and mini-series are added.
+- **More like this**: recommendations and wide artwork from TMDB, after you add a free TMDB key in Settings.
 - **History**: every season you've finished, with ratings and seasons per year.
 
 It is a static site with no build step and no server. Your data stays in your browser and in a **secret GitHub Gist** that syncs your devices. Your viewing history is never in this repository.
@@ -16,6 +17,10 @@ It is a static site with no build step and no server. Your data stays in your br
 2. **Create a sync token**: github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under *Account permissions*, set **Gists** to *Read and write*. Nothing else is needed. Copy the token.
 3. **On your computer**, open the app, choose **Import my Excel list**, and select `On_My_List.xlsx`. Then go to **Settings**, paste the token, and choose **Connect sync**. This creates the secret gist.
 4. **On your phone**, open the same address, paste the same token under *Already set up on another device?*, and your list loads. Then add it to your home screen: Share → *Add to Home Screen* on iPhone, or ⋮ → *Install app* on Android.
+
+## Importing your IMDb watchlist
+
+On IMDb, open Your Watchlist, then the ⋯ menu → **Export**, and choose the downloaded .csv in the app's **Watchlist** tab. Shows are matched exactly by their IMDb ID. Movies are skipped. Import again whenever your IMDb watchlist changes; only new titles are added.
 
 ## Importing from Excel
 
