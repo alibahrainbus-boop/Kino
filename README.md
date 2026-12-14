@@ -13,9 +13,9 @@ It is a static site with no build step and no server. Your data stays in your br
 
 ## Set up (once)
 
-1. **Turn on GitHub Pages**: repository → Settings → Pages → Source: *Deploy from a branch* → Branch: `main` / root → Save. After a minute the app is live at `https://<your-username>.github.io/on-my-list/`.
+1. **Turn on GitHub Pages**: repository → Settings → Pages → Source: *Deploy from a branch* → Branch: `main` / root → Save. After a minute the app is live at `https://<your-username>.github.io/<repository-name>/` (for this repository: https://alibahrainbus-boop.github.io/Kino/).
 2. **Create a sync token**: github.com → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Under *Account permissions*, set **Gists** to *Read and write*. Nothing else is needed. Copy the token.
-3. **On your computer**, open the app, choose **Import my Excel list**, and select `On_My_List.xlsx`. Then go to **Settings**, paste the token, and choose **Connect sync**. This creates the secret gist.
+3. **On your computer**, open the app, choose **Import my Excel list**, and select `On_My_List.xlsx`. Then open **Settings** (the round button at the top right), paste the token, and choose **Connect sync**. This creates the secret gist.
 4. **On your phone**, open the same address, paste the same token under *Already set up on another device?*, and your list loads. Then add it to your home screen: Share → *Add to Home Screen* on iPhone, or ⋮ → *Install app* on Android.
 
 ## Importing your IMDb watchlist
