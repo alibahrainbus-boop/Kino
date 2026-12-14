@@ -65,6 +65,27 @@ function info(s) {
   if (c.status === 'In Development') return { kind: 'dev', want, done };
   return { kind: 'waiting', want, done, status: c.status };
 }
+// Shows finished around this time last year (last month, this month or next
+// month, one year back) whose next season is out now: a nudge to keep the habit.
+function seasonal() {
+  const t = new Date(), y = t.getFullYear(), m = t.getMonth();
+  const ym = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  const from = ym(new Date(y - 1, m - 1, 1)) + '-01', to = ym(new Date(y - 1, m + 1, 1)) + '-31';
+  const last = new Map();
+  for (const l of logs()) if (l.date >= from && l.date <= to && (!last.has(l.sid) || l.s > last.get(l.sid).s)) last.set(l.sid, l);
+  const out = [];
+  for (const [sid, l] of last) {
+    const s = doc.shows[sid];
+    if (!s || s.del || ['watching', 'next', 'dropped'].includes(s.state)) continue;
+    const i = info(s);
+    if (i.kind !== 'out' || i.want <= l.s) continue;
+    if (s.skipSeasonal === `${y}:${i.want}`) continue;
+    out.push([s, i, l]);
+  }
+  // Closest to today's date first (last year's date moved forward one year).
+  const gap = l => Math.abs(daysUntil(`${+l.date.slice(0, 4) + 1}${l.date.slice(4)}`));
+  return out.sort((a, b) => gap(a[2]) - gap(b[2]) || a[0].name.localeCompare(b[0].name));
+}
 function statusText(s, i = info(s)) {
   switch (i.kind) {
     case 'out': return i.airing ? `${S(i.want)} airing now · finale ${fmtDate(i.finale)}` : `${S(i.want)} is out${i.behind > 1 ? ` · ${i.behind} seasons to catch up` : ''}`;
@@ -550,7 +571,9 @@ function vHome() {
   const later = all.filter(s => s.state === 'later').sort((a, b) => (a.remindAt || '').localeCompare(b.remindAt || ''));
   const due = later.filter(s => (s.remindAt || '') <= thisMonth());
   const tracked = all.filter(s => s.state === 'tracking').map(s => [s, info(s)]);
-  const out = tracked.filter(([, i]) => i.kind === 'out').sort((a, b) => (b[1].premiere || '').localeCompare(a[1].premiere || ''));
+  const sea = seasonal();
+  const seaIds = new Set(sea.map(([s]) => s.sid));
+  const out = tracked.filter(([s, i]) => i.kind === 'out' && !seaIds.has(s.sid)).sort((a, b) => (b[1].premiere || '').localeCompare(a[1].premiere || ''));
   const soon = tracked.filter(([, i]) => i.kind === 'soon').sort((a, b) => a[1].date.localeCompare(b[1].date));
   const wait = tracked.filter(([, i]) => !['out', 'soon'].includes(i.kind)).sort((a, b) => a[0].name.localeCompare(b[0].name));
   const review = all.filter(s => s.matched === 'check' || s.matched === 'none' || (!s.tvId && s.state !== 'dropped')).length;
@@ -585,6 +608,18 @@ function vHome() {
     ${!next.length ? `<p class="wrap emptynote">Your queue is empty. Add a show from Search, or from New seasons out.</p>`
       : rail('rNext', next.map((s, n) => card(s, `${n + 1} · ${S(s.season)}`, [net(s), shortStatus(s)].filter(Boolean).join(' · '))).join(''))}
   </section>
+
+  ${sea.length ? `<section class="wrap"><div class="glass panel due seasonal">
+    <h2>This time last year</h2>
+    <p class="fine">You watched these around ${MONTH_LONG[new Date().getMonth()]} last year, and the next season is out now.</p>
+    ${sea.slice(0, folds.sea ? sea.length : 3).map(([s, i, l]) => `<div class="drow">
+      <button class="thumb" data-act="open" data-sid="${esc(s.sid)}">${pimg(s)}</button>
+      <div class="rt"><b>Time for ${esc(s.name)} ${esc(S(i.want))}</b><small>You finished ${esc(S(l.s))} in ${esc(fmtMonth(l.date.slice(0, 7)))} · ${esc(S(i.want))} ${i.airing ? 'airing now' : 'out now'}${i.behind > 1 ? ` · ${i.behind} seasons to catch up` : ''}${net(s) ? ' · ' + esc(net(s)) : ''}</small></div>
+      <div class="sea-acts"><button class="btn pri sm" data-act="seaAdd" data-sid="${esc(s.sid)}">${I.plus}<span>Up Next</span></button>
+      <button class="gbtn sm" data-act="seaSkip" data-sid="${esc(s.sid)}" aria-label="Not now: hide ${esc(s.name)}" title="Not now">${I.x}</button></div>
+    </div>`).join('')}
+    ${sea.length > 3 ? `<button class="link sm seamore" data-act="seaMore">${folds.sea ? 'Show fewer' : `Show ${sea.length - 3} more`}</button>` : ''}
+  </div></section>` : ''}
 
   ${out.length ? `<section>
     <div class="wrap">${head('New seasons out', out.length, railNav('rOut'))}</div>
@@ -1125,6 +1160,17 @@ const actions = {
     closeDetail(); save(); offerUndo(`${s.name} removed`, before, [], oldLogs);
   },
   delLog: ({ id }) => { const l = doc.log[id]; const old = copy(l); l.del = true; touch(l); closeModal(); save(); if (detail) paintDetail(); offerUndo('Season deleted', [], [], [old]); },
+  seaAdd: ({ sid }) => {
+    const s = doc.shows[sid], before = [snapOf({ sid })];
+    setState(s, 'next');
+    offerUndo(`${s.name} ${S(s.season)} added to Up Next`, before);
+  },
+  seaMore: () => { folds.sea = !folds.sea; render(); },
+  seaSkip: ({ sid }) => {
+    const s = doc.shows[sid], before = [snapOf({ sid })];
+    s.skipSeasonal = `${new Date().getFullYear()}:${info(s).want}`; touch(s); save();
+    offerUndo(`${s.name} hidden from This time last year`, before);
+  },
   startEmpty: ({ go }) => { doc = empty(); doc.updatedAt = Date.now(); save(); if (go) location.hash = '#' + go; },
   authMode: ({ m }) => { authMode = m; render(); $(m === 'up' ? '#an' : '#ae')?.focus(); },
   google: async ({ el }) => {

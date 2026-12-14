@@ -364,3 +364,10 @@ body.noauth { padding-bottom: 40px; }
 .acct .who div { display: grid; }
 .acct .who span:not(.avatar) { color: var(--mute); font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
 .avatar { flex: none; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: linear-gradient(135deg, var(--red), var(--hot)); font-weight: 800; font-size: 18px; color: #fff; }
+
+/* ---------- this time last year ---------- */
+.seasonal > .fine { margin: -4px 0 6px; }
+.seasonal .drow { flex-wrap: wrap; }
+.sea-acts { display: flex; align-items: center; gap: 8px; flex: none; }
+@media (max-width: 560px) { .seasonal .sea-acts { width: 100%; padding-left: 58px; } }
+.seamore { margin-top: 6px; }

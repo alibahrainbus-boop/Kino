@@ -4,6 +4,7 @@ A personal TV tracker that works on desktop and phone.
 
 - **Streaming**: a card deck of what you're watching now. Swipe, or use the arrows, to browse.
 - **Show page**: tap any poster and it opens full screen. The Watchlist / Up Next / Streaming / Finished buttons show where the show is and move it. Each season has 10 stars: filled with your rating once finished, empty while streaming. Tap a star on the season you're streaming to rate it and mark it finished.
+- **This time last year**: under Up Next, shows you finished a season of around the same time last year (last month, this month or next month, one year back) whose next season is out now. Add one to Up Next with one tap, or hide it.
 - **Up Next / New seasons out / Coming back / Waiting for news / Remind me later**: rows on Home, sorted by live status from [TVmaze](https://www.tvmaze.com). Every show links to its IMDb page.
 - **Watchlist**: import your IMDb watchlist export (.csv). TV series and mini-series are added.
 - **More like this**: recommendations and wide artwork from TMDB, after you add a free TMDB key in Settings.
