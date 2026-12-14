@@ -702,7 +702,7 @@ function paintDetail() {
         ${c?.genres?.length ? `<p class="dmeta sm">${esc(c.genres.slice(0, 3).join(' · '))}</p>` : ''}
         ${quiet ? '' : `<p class="dstat">${esc(statusText(s, i))}</p>`}
         <div class="seg glass" role="group" aria-label="List">
-          ${SEGS.map(([st, lab, icon]) => `<button data-act="setst" data-st="${st}" ${ref(s)} aria-pressed="${act === st}">${act === st ? I.check : icon}<span>${lab}</span></button>`).join('')}
+          ${SEGS.map(([st, lab, icon]) => `<button data-act="setst" data-st="${st}" ${ref(s)} aria-pressed="${act === st}"${act === st ? ' title="Tap again to undo"' : ''}>${act === st ? I.check : icon}<span>${lab}</span></button>`).join('')}
         </div>
         <div class="drow2">
           ${s.sid && ['watching', 'next', 'later', 'watchlist'].includes(s.state) ? `<div class="stepper glass"><button class="gbtn sm" data-act="seasonDown" data-sid="${esc(s.sid)}" aria-label="Previous season">${I.minus}</button><b>${esc(S(s.season))}</b><button class="gbtn sm" data-act="seasonUp" data-sid="${esc(s.sid)}" aria-label="Next season">${I.plus}</button></div>` : ''}
@@ -889,8 +889,10 @@ function ensureShow({ sid, tv }) {
   doc.shows[nsid] = { sid: nsid, tvId: +tv, name: c.name, q: c.name, img: c.img || null, imdb: c.imdb || null, hint: c.net || '', state: 'none', season: 1, matched: 'ok' };
   return doc.shows[nsid];
 }
+const prevOf = s => ({ state: s.state || 'none', season: s.season ?? null, order: s.order ?? null, remindAt: s.remindAt ?? null });
 function setState(s, st) {
   const i = info(s);
+  s.prev = prevOf(s);
   const season = ['next', 'later', 'watching', 'watchlist'].includes(s.state) ? (s.season || i.want) : i.want;
   const patch = { state: st, season };
   if (st === 'watching' || st === 'next') patch.order = nextOrder();
@@ -899,7 +901,22 @@ function setState(s, st) {
   save();
   if (detail) paintDetail();
 }
-const LABEL = { watchlist: 'on your watchlist', next: 'in Up Next', watching: 'streaming', tracking: 'on the waiting list', dropped: 'marked not interested' };
+const LABEL = { watchlist: 'on your watchlist', next: 'in Up Next', watching: 'streaming', tracking: 'on the waiting list', done: 'finished', later: 'set to remind you later', dropped: 'marked not interested', none: 'off your lists' };
+const SEGNAME = { watchlist: 'Watchlist', next: 'Up Next', watching: 'Streaming', done: 'Finished' };
+// Tapping the status that is already on puts back the one before it.
+function toggleBack(s, st) {
+  const before = [{ sid: s.sid, data: copy(s) }];
+  const p = s.prev;
+  if (!p && st === 'done') { toast('Tap Watchlist, Up Next or Streaming to move it'); return; }
+  const oldLogs = [];
+  if (p?.log && doc.log[p.log] && !doc.log[p.log].del) { oldLogs.push(copy(doc.log[p.log])); doc.log[p.log].del = true; touch(doc.log[p.log]); }
+  if (p) Object.assign(s, { state: p.state, season: p.season ?? s.season, order: p.order, remindAt: p.remindAt });
+  else s.state = 'none';
+  s.prev = null; touch(s);
+  if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown };
+  save(); if (detail) paintDetail();
+  offerUndo(p ? `${s.name} is ${LABEL[s.state] || 'back'} again` : `${s.name} removed from ${SEGNAME[st]}`, before, [], oldLogs);
+}
 const actions = {
   closeDetail, closeModal,
   open: ({ sid, tv }) => openDetail(sid ? { sid } : { tv: +tv }),
@@ -907,8 +924,8 @@ const actions = {
     if (!doc) { doc = empty(); }
     const before = [snapOf({ sid, tv })];
     const s = ensureShow({ sid, tv });
+    if (SEGNAME[st] && segActive(s.state) === st) { toggleBack(s, st); if (modal?.kind === 'menu') closeModal(); return; }
     if (st === 'done') {
-      if (s.state === 'tracking' || s.state === 'done') return;
       if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown };
       openModal('finish', { sid: s.sid, before });
       return;
@@ -1090,7 +1107,7 @@ const forms = {
     doc.log[id] = { id, sid: s.sid, s: n, date: f.date.value, rating: +f.rating.value, mt: 0 };
     touch(doc.log[id]);
     const nx = f.next.value;
-    const patch = { state: nx, season: n + 1 };
+    const patch = { state: nx, season: n + 1, prev: { ...prevOf(s), log: id } };
     if (nx === 'later') patch.remindAt = `${f.ry.value}-${f.rm.value}`;
     if (nx === 'watching' || nx === 'next') patch.order = nextOrder();
     const before = modal.before || [{ sid: s.sid, data: copy(s) }];
@@ -1101,7 +1118,7 @@ const forms = {
   remind: f => {
     const s = detailShow();
     const before = modal.before || [{ sid: s.sid, data: copy(s) }];
-    Object.assign(s, { state: 'later', remindAt: `${f.ry.value}-${f.rm.value}`, season: Math.max(1, +f.season.value || 1) }); touch(s);
+    Object.assign(s, { prev: prevOf(s), state: 'later', remindAt: `${f.ry.value}-${f.rm.value}`, season: Math.max(1, +f.season.value || 1) }); touch(s);
     closeModal(); save(); paintDetail();
     offerUndo(`Reminder set for ${fmtMonth(`${f.ry.value}-${f.rm.value}`)}`, before);
   },
