@@ -442,14 +442,8 @@ function vHome() {
   </div></section>` : ''}
 
   <section>
-    <div class="wrap">${head('Up Next', next.length, next.length > 1 ? `<button class="link sm" data-act="toggleOrder">${folds.order ? 'Done' : 'Edit order'}</button>${folds.order ? '' : railNav('rNext')}` : '')}</div>
+    <div class="wrap">${head('Up Next', next.length, next.length > 1 ? `<span class="hint2">Hold and drag to reorder</span>${railNav('rNext')}` : '')}</div>
     ${!next.length ? `<p class="wrap emptynote">Your queue is empty. Add a show from Search, or from New seasons out.</p>`
-      : folds.order ? `<div class="wrap"><ol class="olist">${next.map((s, n) => `<li class="glass orow">
-        <span class="num">${n + 1}</span><span class="thumb">${pimg(s)}</span>
-        <div class="rt"><b>${esc(s.name)}</b><small>${esc(S(s.season))}</small></div>
-        <button class="gbtn" data-act="up" data-sid="${esc(s.sid)}" aria-label="Move up" ${n ? '' : 'disabled'}>${I.left}</button>
-        <button class="gbtn" data-act="down" data-sid="${esc(s.sid)}" aria-label="Move down" ${n < next.length - 1 ? '' : 'disabled'}>${I.right}</button>
-      </li>`).join('')}</ol></div>`
       : rail('rNext', next.map((s, n) => card(s, `${n + 1} · ${S(s.season)}`, [net(s), shortStatus(s)].filter(Boolean).join(' · '))).join(''))}
   </section>
 
@@ -859,6 +853,30 @@ async function runFix(q) {
   try { const r = await tm('/search/shows?q=' + encodeURIComponent(q)); if (fixQ === q) { fixRes = r || []; const e2 = $('#fixres'); if (e2) e2.innerHTML = fixHtml(); } } catch { fixRes = []; }
 }
 
+// ---------- undo ----------
+let undoState = null;
+const copy = o => o == null ? null : JSON.parse(JSON.stringify(o));
+const snapOf = ({ sid, tv }) => { const k = sid || byTv(+tv)?.sid || 'tm' + tv; return { sid: k, data: copy(doc.shows[k]) }; };
+function offerUndo(msg, shots, newLogs = [], oldLogs = []) {
+  undoState = { shots, newLogs, oldLogs };
+  toast(msg, true);
+}
+function undo() {
+  const u = undoState;
+  if (!u) return;
+  undoState = null;
+  for (const { sid, data } of u.shots) {
+    if (data) doc.shows[sid] = { ...data };
+    else if (doc.shows[sid]) doc.shows[sid].del = true;
+    if (doc.shows[sid]) touch(doc.shows[sid]);
+  }
+  for (const id of u.newLogs) if (doc.log[id]) { doc.log[id].del = true; touch(doc.log[id]); }
+  for (const l of u.oldLogs) { doc.log[l.id] = { ...l }; touch(doc.log[l.id]); }
+  save();
+  if (detail) { if (detail.sid && (!doc.shows[detail.sid] || doc.shows[detail.sid].del)) detail = { tv: u.shots[0]?.data?.tvId || detail.tv, shown: true }; paintDetail(); }
+  toast('Undone');
+}
+
 // ---------- actions ----------
 function nextOrder() { return Math.max(0, ...shows().map(s => s.order ?? 0)) + 1; }
 function ensureShow({ sid, tv }) {
@@ -887,23 +905,25 @@ const actions = {
   open: ({ sid, tv }) => openDetail(sid ? { sid } : { tv: +tv }),
   setst: ({ sid, tv, st }) => {
     if (!doc) { doc = empty(); }
+    const before = [snapOf({ sid, tv })];
     const s = ensureShow({ sid, tv });
     if (st === 'done') {
       if (s.state === 'tracking' || s.state === 'done') return;
       if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown };
-      openModal('finish', { sid: s.sid });
+      openModal('finish', { sid: s.sid, before });
       return;
     }
     if (s.state === st) return;
     setState(s, st);
     if (modal?.kind === 'menu') closeModal();
-    toast(`${s.name} is ${LABEL[st]}`);
+    offerUndo(`${s.name} is ${LABEL[st]}`, before);
   },
   finSeason: ({ d }) => { const s = doc.shows[modal.sid]; modal.season = Math.max(1, (modal.season || s.season || info(s).want) + +d); modal.rating = +$('#rt').value; paintModal(); },
   quickRate: ({ n, r }) => openModal('finish', { sid: detail.sid, season: +n, rating: +r }),
   pickStar: ({ r }) => paintRating(+r),
   nudge: ({ d }) => paintRating(Math.min(10, Math.max(1, Math.round((+$('#rt').value + +d) * 10) / 10))),
-  remind: ({ sid, tv }) => { const s = ensureShow({ sid, tv }); if (!s.mt) touch(s); if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown }; openModal('remind'); },
+  remind: ({ sid, tv }) => { const before = [snapOf({ sid, tv })]; const s = ensureShow({ sid, tv }); if (!s.mt) touch(s); if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown }; openModal('remind', { before }); },
+  undo: () => undo(),
   menu: () => openModal('menu'),
   fix: ({ sid }) => openModal('fix', { sid }),
   fixPick: ({ k }) => {
@@ -920,7 +940,6 @@ const actions = {
   seasonDown: ({ sid }) => { setShow(sid, { season: Math.max(1, (doc.shows[sid].season || 1) - 1) }); paintDetail(); },
   up: ({ sid }) => reorder(sid, -1),
   down: ({ sid }) => reorder(sid, 1),
-  toggleOrder: () => { folds.order = !folds.order; render(); },
   railPrev: ({ rail: id }) => { const r = $('#' + id); r?.scrollBy({ left: -r.clientWidth * 0.8, behavior: 'smooth' }); },
   railNext: ({ rail: id }) => { const r = $('#' + id); r?.scrollBy({ left: r.clientWidth * 0.8, behavior: 'smooth' }); },
   deckPrev: () => deckGo(-1),
@@ -928,11 +947,15 @@ const actions = {
   rec: ({ id }) => openRec(id),
   remove: ({ sid }) => {
     if (!modal.confirmRemove) { modal.confirmRemove = true; paintModal(); return; }
-    const s = doc.shows[sid]; s.del = true; touch(s);
-    for (const l of logs().filter(l => l.sid === sid)) { l.del = true; touch(l); }
-    closeDetail(); save(); toast(`${s.name} removed`);
+    const before = [{ sid, data: copy(doc.shows[sid]) }];
+    const s = doc.shows[sid];
+    const gone = logs().filter(l => l.sid === sid);
+    const oldLogs = gone.map(copy);
+    s.del = true; touch(s);
+    for (const l of gone) { l.del = true; touch(l); }
+    closeDetail(); save(); offerUndo(`${s.name} removed`, before, [], oldLogs);
   },
-  delLog: ({ id }) => { const l = doc.log[id]; l.del = true; touch(l); closeModal(); save(); if (detail) paintDetail(); toast('Season deleted'); },
+  delLog: ({ id }) => { const l = doc.log[id]; const old = copy(l); l.del = true; touch(l); closeModal(); save(); if (detail) paintDetail(); offerUndo('Season deleted', [], [], [old]); },
   startEmpty: () => { doc = empty(); doc.updatedAt = Date.now(); save(); },
   syncNow: () => syncNow(),
   disconnect: () => { sync = {}; store.del(K.sync); render(); },
@@ -967,6 +990,17 @@ const actions = {
     work();
   },
 };
+function moveTo(sid, to) {
+  const s = doc.shows[sid];
+  const list = shows().filter(x => x.state === s.state).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const from = list.indexOf(s);
+  if (from < 0 || from === to) { render(); return; }
+  const before = list.map(x => ({ sid: x.sid, data: copy(x) }));
+  list.splice(from, 1); list.splice(to, 0, s);
+  list.forEach((x, n) => { if (x.order !== n) { x.order = n; touch(x); } });
+  save();
+  offerUndo(`${s.name} moved to #${to + 1}`, before);
+}
 function reorder(sid, dir) {
   const s = doc.shows[sid];
   const list = shows().filter(x => x.state === s.state).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -1028,10 +1062,12 @@ async function handleImdbCsv(file) {
   } catch (e) { pendingWl = null; box.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
 }
 
-function toast(msg) {
+function toast(msg, canUndo = false) {
   const t = $('#toast');
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 2800);
+  if (!canUndo) undoState = null;
+  t.innerHTML = `<span>${esc(msg)}</span>${canUndo ? '<button class="undo" data-act="undo">Undo</button>' : ''}`;
+  t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; undoState = null; }, canUndo ? 7000 : 2800);
 }
 
 // ---------- form submits ----------
@@ -1049,6 +1085,7 @@ const forms = {
   },
   finish: f => {
     const s = doc.shows[modal.sid], n = +f.season.value || 1;
+    if (!modal.before) modal.before = [{ sid: s.sid, data: copy(s) }];
     const id = 'l' + uid();
     doc.log[id] = { id, sid: s.sid, s: n, date: f.date.value, rating: +f.rating.value, mt: 0 };
     touch(doc.log[id]);
@@ -1056,22 +1093,26 @@ const forms = {
     const patch = { state: nx, season: n + 1 };
     if (nx === 'later') patch.remindAt = `${f.ry.value}-${f.rm.value}`;
     if (nx === 'watching' || nx === 'next') patch.order = nextOrder();
+    const before = modal.before || [{ sid: s.sid, data: copy(s) }];
     Object.assign(s, patch); touch(s);
     closeModal(); save(); if (detail) paintDetail();
-    toast(`${s.name} ${S(n)} rated ${rate(+f.rating.value)}`);
+    offerUndo(`${s.name} ${S(n)} rated ${rate(+f.rating.value)}`, before, [id]);
   },
   remind: f => {
     const s = detailShow();
+    const before = modal.before || [{ sid: s.sid, data: copy(s) }];
     Object.assign(s, { state: 'later', remindAt: `${f.ry.value}-${f.rm.value}`, season: Math.max(1, +f.season.value || 1) }); touch(s);
     closeModal(); save(); paintDetail();
-    toast(`Reminder set for ${fmtMonth(`${f.ry.value}-${f.rm.value}`)}`);
+    offerUndo(`Reminder set for ${fmtMonth(`${f.ry.value}-${f.rm.value}`)}`, before);
   },
   log: f => {
     const old = modal.id ? doc.log[modal.id] : null;
     const id = old ? old.id : 'l' + uid();
+    const prev = copy(old);
     doc.log[id] = { ...(old || { id, sid: modal.sid }), s: Math.max(1, +f.s.value), date: f.date.value, rating: +f.rating.value };
     touch(doc.log[id]);
     closeModal(); save(); if (detail) paintDetail();
+    offerUndo(old ? 'Season updated' : 'Season added', [], old ? [] : [id], old ? [prev] : []);
   },
 };
 
@@ -1117,6 +1158,75 @@ function bindDeck() {
 }
 let deckPos = 0;
 
+// ---------- hold and drag to reorder Up Next ----------
+let drag = null, suppressClick = false;
+function bindDrag() {
+  const rail = $('#rNext');
+  if (!rail || rail.children.length < 2) return;
+  rail.addEventListener('pointerdown', dragDown);
+  rail.addEventListener('touchmove', e => { if (drag?.active) e.preventDefault(); }, { passive: false });
+  rail.addEventListener('contextmenu', e => { if (drag) e.preventDefault(); });
+  rail.addEventListener('dragstart', e => e.preventDefault());
+}
+function dragDown(e) {
+  const card = e.target.closest('.rc');
+  if (!card || e.button > 0 || drag) return;
+  const rail = card.parentElement, cards = [...rail.children];
+  const d = drag = { card, rail, cards, from: cards.indexOf(card), to: cards.indexOf(card), x0: e.clientX, y0: e.clientY, x: e.clientX, s0: rail.scrollLeft, id: e.pointerId, touch: e.pointerType !== 'mouse', active: false, auto: 0 };
+  const move = ev => {
+    if (ev.pointerId !== d.id) return;
+    const dx = ev.clientX - d.x0, dy = ev.clientY - d.y0;
+    if (!d.active) {
+      if (d.touch) { if (Math.hypot(dx, dy) > 10) end(true); return; }
+      if (Math.abs(dx) < 6) return;
+      dragStart(d);
+    }
+    d.x = ev.clientX;
+    const r = rail.getBoundingClientRect();
+    d.auto = d.x < r.left + 60 ? -1 : d.x > r.right - 60 ? 1 : 0;
+    dragPaint(d);
+  };
+  const up = ev => { if (ev.pointerId === d.id) end(ev.type === 'pointercancel' && !d.active); };
+  const end = cancelled => {
+    clearTimeout(d.timer); cancelAnimationFrame(d.raf);
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+    drag = null;
+    if (!d.active) return;
+    suppressClick = true; setTimeout(() => { suppressClick = false; }, 80);
+    rail.classList.remove('sorting');
+    d.cards.forEach(c => { c.style.transform = ''; c.classList.remove('dragging'); });
+    rail.style.scrollSnapType = '';
+    if (!cancelled && d.to !== d.from) moveTo(card.dataset.sid, d.to);
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  if (d.touch) d.timer = setTimeout(() => dragStart(d), 380);
+}
+function dragStart(d) {
+  if (d.active) return;
+  d.active = true;
+  d.w = d.cards[1].offsetLeft - d.cards[0].offsetLeft;
+  d.rail.style.scrollSnapType = 'none';
+  d.rail.classList.add('sorting');
+  d.card.classList.add('dragging');
+  try { navigator.vibrate?.(15); } catch { }
+  const tick = () => {
+    if (d.auto) { d.rail.scrollLeft += d.auto * 9; dragPaint(d); }
+    d.raf = requestAnimationFrame(tick);
+  };
+  d.raf = requestAnimationFrame(tick);
+  dragPaint(d);
+}
+function dragPaint(d) {
+  const dx = d.x - d.x0 + (d.rail.scrollLeft - d.s0);
+  const to = Math.max(0, Math.min(d.cards.length - 1, Math.round(d.from + dx / d.w)));
+  d.to = to;
+  d.cards.forEach((c, i) => {
+    if (c === d.card) { c.style.transform = `translateX(${dx}px) scale(1.06)`; return; }
+    const shift = d.from < i && i <= to ? -d.w : to <= i && i < d.from ? d.w : 0;
+    c.style.transform = shift ? `translateX(${shift}px)` : '';
+  });
+}
+
 // ---------- rendering & routing ----------
 const VIEWS = { home: vHome, watchlist: vWatchlist, search: vSearch, history: vHistory, review: vReview, settings: vSettings };
 const route = () => { const h = location.hash.slice(1); return VIEWS[h] ? h : 'home'; };
@@ -1132,11 +1242,13 @@ function render() {
   document.body.classList.toggle('nodoc', !doc);
   paintStatus();
   bindDeck();
+  bindDrag();
   scrollTo(0, y);
   if (focusId === 'addq' || focusId === 'hq') { const f = $('#' + focusId); if (f) { f.focus(); f.setSelectionRange(f.value.length, f.value.length); } }
 }
 
 document.addEventListener('click', e => {
+  if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); return; }
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const fn = actions[el.dataset.act];
@@ -1146,6 +1258,14 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if (modal) closeModal(); else if (detail) closeDetail(); }
+  const kc = e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target.closest?.('#rNext .rc');
+  if (kc) {
+    e.preventDefault();
+    const sid = kc.dataset.sid, k = [...kc.parentElement.children].indexOf(kc);
+    moveTo(sid, Math.max(0, Math.min(kc.parentElement.children.length - 1, k + (e.key === 'ArrowLeft' ? -1 : 1))));
+    $(`#rNext [data-sid="${CSS.escape(sid)}"]`)?.focus();
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && undoState && !e.target.closest('input,textarea')) { e.preventDefault(); undo(); }
 });
 document.addEventListener('submit', e => {
   const f = e.target.closest('form[data-form]');

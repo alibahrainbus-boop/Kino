@@ -326,3 +326,16 @@ button.sstars { cursor: pointer; }
   @keyframes grow { from { transform: scale(.94); opacity: 0; } }
   @keyframes up { from { transform: translateY(24px); opacity: 0; } }
 }
+
+/* add button, undo toast, drag to reorder */
+.topacts { display: flex; align-items: center; gap: 10px; }
+.addbtn .ic { width: 18px; height: 18px; stroke-width: 2.4; }
+body.nodoc .addbtn { display: none; }
+.hint2 { margin-left: auto; font-size: 13px; color: var(--faint); }
+.hint2 + .rnav { margin-left: 8px; }
+.rail .rc { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.rail .rc img { -webkit-user-drag: none; }
+.rail.sorting .rc { transition: transform .18s ease; }
+.rail.sorting .rc.dragging { transition: none; z-index: 5; box-shadow: 0 30px 70px rgb(0 0 0 / .65); outline: 2px solid #fff; outline-offset: -2px; cursor: grabbing; }
+.toast { display: flex; align-items: center; gap: 12px; padding-right: 8px; }
+.toast .undo { border: 0; border-radius: 999px; background: #111; color: #fff; font: 700 14px/1 var(--font); padding: 10px 16px; cursor: pointer; min-height: 38px; }
