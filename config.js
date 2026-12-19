@@ -5,10 +5,12 @@
 // While apiKey is empty, the app runs without accounts (list kept on the device,
 // with the optional GitHub Gist sync in Settings).
 export const firebaseConfig = {
-  apiKey: '',
-  authDomain: '',
-  projectId: '',
-  appId: '',
+  apiKey: 'AIzaSyB_mirHV_yz4rzgehtt7z0qITFjunLqck0',
+  authDomain: 'kino-34d95.firebaseapp.com',
+  projectId: 'kino-34d95',
+  storageBucket: 'kino-34d95.firebasestorage.app',
+  messagingSenderId: '656758249370',
+  appId: '1:656758249370:web:15be9c7e1e81f4601dcc23',
 };
 
 // Optional: a TMDB key for "More like this" that everyone on this site uses
