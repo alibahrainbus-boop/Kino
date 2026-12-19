@@ -4,7 +4,7 @@ import { sharedTmdbKey } from './config.js';
 
 // ---------- basics ----------
 const FILE = 'on-my-list.json';
-const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync', tmdb: 'oml.tmdb', owner: 'oml.owner' };
+const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync', tmdb: 'oml.tmdb', owner: 'oml.owner', me: 'oml.me' };
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
@@ -146,6 +146,7 @@ async function fetchTv(tvId) {
 async function fetchDetails(s) {
   const c = await fetchTv(s.tvId);
   if (!c) return;
+  s = live(s);
   const patch = {};
   if (c.name !== s.name) patch.name = c.name;
   if (c.img !== s.img) patch.img = c.img;
@@ -158,7 +159,10 @@ const netMatch = (hint, net) => {
   if (!h || !n) return false;
   return n.includes(h) || h.includes(n) || (h === 'amazon' && n.includes('prime'));
 };
+// The list can be replaced by a synced copy while a lookup is waiting: edit the current one.
+const live = s => (doc?.shows[s.sid]) || s;
 function link(s, show, matched) {
+  s = live(s);
   Object.assign(s, { tvId: show.id, name: show.name, imdb: show.externals?.imdb || s.imdb || null, img: show.image?.medium || null, matched });
   touch(s);
 }
@@ -182,7 +186,7 @@ async function autoMatch(s) {
   });
   res.sort((a, b) => b.sc - a.sc);
   const best = res[0];
-  if (!best) { s.matched = 'none'; touch(s); return; }
+  if (!best) { s = live(s); s.matched = 'none'; touch(s); return; }
   const sure = (res.length === 1 || best.sc - res[1].sc >= 4) &&
     (norm(best.show.name) === qn || netMatch(s.hint, (best.show.network || best.show.webChannel)?.name));
   link(s, best.show, sure ? 'auto' : 'check');
@@ -286,11 +290,12 @@ function merge(a, b) {
     for (const id of new Set([...Object.keys(A), ...Object.keys(B)])) {
       const x = A[id], y = B[id];
       if (x && (!y || (x.mt || 0) > (y.mt || 0))) { out[f][id] = x; aNewer++; }
+      else if (x && (x.mt || 0) === (y.mt || 0)) out[f][id] = x;
       else out[f][id] = y;
     }
   }
   const ca = a.cfg || {}, cb = b.cfg || {};
-  if ((ca.mt || 0) > (cb.mt || 0)) { out.cfg = ca; aNewer++; } else out.cfg = cb;
+  if ((ca.mt || 0) > (cb.mt || 0)) { out.cfg = ca; aNewer++; } else if ((ca.mt || 0) === (cb.mt || 0) && a.cfg) out.cfg = ca; else out.cfg = cb;
   return [out, aNewer];
 }
 async function pullRemote() {
@@ -437,7 +442,7 @@ function leaveAccount() {
   if (acct.unwatch) { acct.unwatch(); acct.unwatch = null; }
   clearTimeout(cloudTimer);
   Object.assign(acct, { state: '', err: '', dirty: false, last: 0 });
-  doc = null; undoState = null; store.del(K.doc); store.del(K.owner);
+  doc = null; undoState = null; store.del(K.doc); store.del(K.owner); store.del(K.me);
   if (detail) closeDetail();
   if (modal) closeModal();
   if (location.hash && location.hash !== '#home') location.hash = '#home';
@@ -452,6 +457,19 @@ function paintStatus() {
   const msg = status.work || status.sync || status.err || serr || '';
   el.textContent = msg;
   el.className = 'status' + ((status.err || serr) && !status.work && !status.sync ? ' bad' : '') + (msg ? '' : ' idle');
+  const me = $('#me');
+  if (me) {
+    const u = cloud.enabled && user && !user.pending ? user : null;
+    if (u) store.set(K.me, { n: u.displayName || u.email || '', p: u.photoURL || '' });
+    const m = u ? { n: u.displayName || u.email || '', p: u.photoURL || '' } : cloud.enabled && user ? store.get(K.me) : null;
+    me.hidden = !m && cloud.enabled;
+    if (!cloud.enabled) { me.innerHTML = '⚙'; me.setAttribute('aria-label', 'Settings'); }
+    else if (m) {
+      const key = m.n + m.p;
+      if (me.dataset.k !== key) { me.dataset.k = key; me.innerHTML = m.p ? `<img src="${esc(m.p)}" alt="" referrerpolicy="no-referrer">` : initials(m.n); }
+      me.setAttribute('aria-label', `Your profile: ${m.n}`); me.title = m.n;
+    }
+  }
   const dot = $('#syncdot');
   if (dot) dot.className = 'dot ' + (cloud.enabled
     ? (!user ? 'off' : acct.err ? 'bad' : acct.state === 'syncing' || acct.dirty ? 'busy' : 'ok')
@@ -1164,6 +1182,11 @@ const actions = {
     const s = doc.shows[sid], before = [snapOf({ sid })];
     setState(s, 'next');
     offerUndo(`${s.name} ${S(s.season)} added to Up Next`, before);
+  },
+  refreshNow: () => {
+    toast('Refreshing your list and show info…');
+    if (cloud.enabled) { if (user && !user.pending) cloudPush(); } else syncNow();
+    work(true);
   },
   seaMore: () => { folds.sea = !folds.sea; render(); },
   seaSkip: ({ sid }) => {
