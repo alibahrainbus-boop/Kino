@@ -887,26 +887,31 @@ function histRows(L) {
 let recentN = 20;
 const badBg = new Set();   // wide backgrounds that failed to load: fall back to the poster
 const ago = d => d >= 0 ? 'today' : d === -1 ? 'yesterday' : d > -45 ? `${-d} days ago` : d > -700 ? `${Math.round(-d / 30.4)} months ago` : `${Math.round(-d / 365)} years ago`;
-let recentView = 'cal', recentMonths = 4;
+let recentView = 'cal', recentMonths = 4, recentYear = null;   // recentYear: null = latest months, or a year to browse
 const DOW = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+// A show from an earlier year can be queued again, unless it's already queued/streaming or has nothing left to watch.
+const canQueue = s => !!s && !['next', 'watching', 'dropped'].includes(s.state) && info(s).kind !== 'ended';
 // One month as a calendar: days you finished a season show that show's poster.
-function calMonth(y, m, byDay, isNow) {
+// Past days, today and days still to come each get their own tint. `ago` marks the earlier-year side.
+function calMonth(y, m, byDay, ago) {
   const key = d => `${y}-${pad(m + 1)}-${pad(d)}`;
   const first = (new Date(y, m, 1).getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate();
-  const t = today();
+  const t = today(), older = y < new Date().getFullYear();
   let count = 0, cells = '';
   for (let k = 0; k < first; k++) cells += '<i class="cd blank"></i>';
   for (let d = 1; d <= n; d++) {
-    const L = byDay[key(d)];
-    const cls = `cd${key(d) === t ? ' now' : ''}`;
-    if (!L) { cells += `<span class="${cls}"><b>${d}</b></span>`; continue; }
+    const k = key(d), L = byDay[k];
+    const cls = `cd ${k < t ? 'past' : k > t ? 'future' : 'now'}`;
+    if (!L) { cells += `<span class="${cls}"><b>${d}</b>${k === t ? '<em class="td">Today</em>' : ''}</span>`; continue; }
     count += L.length;
     const l = L[0], s = doc.shows[l.sid];
     const label = L.map(x => `${doc.shows[x.sid]?.name || '?'} ${S(x.s)}`).join(', ');
-    cells += `<button class="${cls} has" data-act="day" data-d="${key(d)}" title="${esc(label)}" aria-label="${esc(`${fmtDate(key(d))}: ${label}`)}">${pimg(s)}<b>${d}</b><em>${esc(S(l.s))}</em>${L.length > 1 ? `<u>+${L.length - 1}</u>` : ''}</button>`;
+    const add = older && L.length === 1 && canQueue(s);
+    const queued = older && L.length === 1 && s.state === 'next';
+    cells += `<div class="${cls} has${add ? ' canadd' : ''}"><button class="cdo" data-act="day" data-d="${k}" title="${esc(label)}" aria-label="${esc(`${fmtDate(k)}: ${label}`)}">${pimg(s)}</button><b>${d}</b><em>${esc(S(l.s))}</em>${L.length > 1 ? `<u>+${L.length - 1}</u>` : ''}${queued ? `<s title="In Up Next" aria-label="In Up Next">${I.check}</s>` : ''}${add ? `<button class="qa" data-act="calAdd" data-sid="${esc(s.sid)}" aria-label="Add ${esc(s.name)} to Up Next">+ Up Next</button>` : ''}</div>`;
   }
-  return `<div class="glass mon${isNow ? ' ago' : ''}">
-    <header><h3><span class="yr">${y}</span><span class="mn">${MONTH_LONG[m]}${isNow ? ' · last year' : ''}</span></h3><span class="mc">${count ? `${count} season${count > 1 ? 's' : ''} finished` : 'nothing finished'}</span></header>
+  return `<div class="glass mon${ago ? ' ago' : ''}">
+    <header><h3><span class="yr">${y}</span><span class="mn">${MONTH_LONG[m]}${ago ? ' · last year' : ''}</span></h3><span class="mc">${count ? `${count} season${count > 1 ? 's' : ''} finished` : 'nothing finished'}</span></header>
     <div class="dow">${DOW.map(x => `<span>${x}</span>`).join('')}</div>
     <div class="days">${cells}</div></div>`;
 }
@@ -914,19 +919,32 @@ function recentCalendar() {
   const byDay = {};
   for (const l of logs()) if (doc.shows[l.sid] && !doc.shows[l.sid].del) (byDay[l.date] ||= []).push(l);
   for (const k in byDay) byDay[k].sort((a, b) => (b.mt || 0) - (a.mt || 0) || b.s - a.s);
-  const has = (y, m) => Object.keys(byDay).some(k => k.startsWith(`${y}-${pad(m + 1)}`));
+  const dates = Object.keys(byDay).sort();
+  const has = (y, m) => dates.some(k => k.startsWith(`${y}-${pad(m + 1)}`));
   const now = new Date(), y0 = now.getFullYear(), m0 = now.getMonth();
-  const oldest = Object.keys(byDay).sort()[0];
-  const stop = oldest ? +oldest.slice(0, 4) * 12 + +oldest.slice(5, 7) - 1 : y0 * 12 + m0;
+  const years = [...new Set(dates.map(k => +k.slice(0, 4)).concat(y0))].sort((a, b) => b - a);
+  if (recentYear && !years.includes(recentYear)) recentYear = null;
   const months = [];
-  for (let k = y0 * 12 + m0; k >= stop; k--) {
-    const y = Math.floor(k / 12), m = k % 12;
-    if (k === y0 * 12 + m0 || has(y, m) || has(y - 1, m)) months.push([y, m]);
+  if (recentYear) {
+    // One whole year, December back to January, each month beside the same month a year before.
+    for (let m = recentYear === y0 ? m0 : 11; m >= 0; m--) if ((recentYear === y0 && m === m0) || has(recentYear, m) || has(recentYear - 1, m)) months.push([recentYear, m]);
+  } else {
+    const stop = dates.length ? +dates[0].slice(0, 4) * 12 + +dates[0].slice(5, 7) - 1 : y0 * 12 + m0;
+    for (let k = y0 * 12 + m0; k >= stop; k--) {
+      const y = Math.floor(k / 12), m = k % 12;
+      if (k === y0 * 12 + m0 || has(y, m) || has(y - 1, m)) months.push([y, m]);
+    }
   }
-  const shown = months.slice(0, recentMonths);
-  if (!shown.length) return '<p class="emptynote">Nothing yet. When you finish a season it shows up here.</p>';
-  return `    ${shown.map(([y, m]) => `<div class="calrow">${calMonth(y, m, byDay)}${calMonth(y - 1, m, byDay, true)}</div>`).join('')}
-    ${months.length > shown.length ? `<button class="btn glassy calmore" data-act="recentMore">Show earlier months</button>` : ''}`;
+  const shown = recentYear ? months : months.slice(0, recentMonths);
+  const chips = years.length > 1 ? `<div class="seg2 glass yrs" role="group" aria-label="Browse by year">
+      <button data-act="recentYear" data-y="" aria-pressed="${!recentYear}">Latest</button>
+      ${years.map(y => `<button data-act="recentYear" data-y="${y}" aria-pressed="${recentYear === y}">${y}</button>`).join('')}
+    </div>` : '';
+  const legend = `<p class="legend"><span><i class="lg past"></i>Past days</span><span><i class="lg now"></i>Today</span><span><i class="lg future"></i>Still to come</span><span class="lgtip">Hover a poster from an earlier year (or tap it on a phone) to add it to Up Next</span></p>`;
+  if (!shown.length) return `${chips}<p class="emptynote">Nothing yet. When you finish a season it shows up here.</p>`;
+  return `${chips}${legend}
+    ${shown.map(([y, m]) => `<div class="calrow">${calMonth(y, m, byDay)}${calMonth(y - 1, m, byDay, true)}</div>`).join('')}
+    ${!recentYear && months.length > shown.length ? `<button class="btn glassy calmore" data-act="recentMore">Show earlier months</button>` : ''}`;
 }
 function vRecent() {
   if (!doc) return vWelcome();
@@ -1264,11 +1282,13 @@ function logsOn(d) { return logs().filter(l => l.date === d && doc.shows[l.sid] 
 function mDay() {
   const L = logsOn(modal.d);
   if (!L.length) return '';
+  const older = +modal.d.slice(0, 4) < new Date().getFullYear();
   return `<h2>${esc(fmtDate(modal.d))}</h2><p class="fine">${L.length} season${L.length > 1 ? 's' : ''} finished</p>
-    <ul class="hlist">${L.map(l => { const s = doc.shows[l.sid]; return `<li><button class="hrow" data-act="openDay" data-sid="${esc(l.sid)}">
+    <ul class="hlist">${L.map(l => { const s = doc.shows[l.sid]; return `<li class="dayrow"><button class="hrow" data-act="openDay" data-sid="${esc(l.sid)}">
       <span class="thumb">${pimg(s)}</span>
       <span class="rt"><b>${esc(s.name)} <span class="mute">${esc(S(l.s))}</span></b><small>${esc(net(s))}</small></span>
-      <span class="hr">${l.rating != null ? `<b>${rate(l.rating)}</b>${STAR}` : '<span class="mute">not rated</span>'}</span></button></li>`; }).join('')}</ul>`;
+      <span class="hr">${l.rating != null ? `<b>${rate(l.rating)}</b>${STAR}` : '<span class="mute">not rated</span>'}</span></button>
+      ${older && canQueue(s) ? `<button class="btn pri sm" data-act="calAdd" data-sid="${esc(s.sid)}">+ Up Next</button>` : older && s.state === 'next' ? '<span class="wtick">' + I.check + 'In Up Next</span>' : ''}</li>`; }).join('')}</ul>`;
 }
 function mMenu() {
   const s = detailShow();
@@ -1481,7 +1501,20 @@ const actions = {
   recentN: ({ n }) => { recentN = +n; recentView = 'list'; render(); },
   recentView: ({ v }) => { recentView = v; render(); },
   recentMore: () => { recentMonths += 4; render(); },
-  day: ({ d }) => { const L = logsOn(d); if (L.length === 1) openDetail({ sid: L[0].sid }); else if (L.length) openModal('day', { d }); },
+  day: ({ d, el }) => {
+    const cell = el.closest('.cd');
+    // On a touch screen the first tap on an earlier-year poster shows "+ Up Next"; the second opens the show.
+    if (cell?.classList.contains('canadd') && matchMedia('(hover: none)').matches && !cell.classList.contains('peek')) { cell.classList.add('peek'); return; }
+    const L = logsOn(d);
+    if (L.length === 1) openDetail({ sid: L[0].sid }); else if (L.length) openModal('day', { d });
+  },
+  calAdd: ({ sid }) => {
+    const s = doc.shows[sid], before = [snapOf({ sid })];
+    setState(s, 'next');
+    if (modal?.kind === 'day') paintModal();
+    offerUndo(`${s.name} ${S(s.season)} added to Up Next${nextNote(s)}`, before);
+  },
+  recentYear: ({ y }) => { recentYear = y ? +y : null; recentMonths = 4; render(); },
   openDay: ({ sid }) => { closeModal(); openDetail({ sid }); },
   export: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' })); a.download = `on-my-list-backup-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
   copy: async () => { try { await navigator.clipboard.writeText(JSON.stringify(doc)); toast('Backup copied'); } catch { toast('Copy was blocked by the browser'); } },
@@ -1828,6 +1861,7 @@ function render() {
 
 document.addEventListener('click', e => {
   if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); return; }
+  if (!e.target.closest('.cd.peek')) document.querySelectorAll('.cd.peek').forEach(c => c.classList.remove('peek'));
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const fn = actions[el.dataset.act];
