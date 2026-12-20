@@ -113,6 +113,16 @@ function seasonal() {
   const gap = l => Math.abs(daysUntil(`${+l.date.slice(0, 4) + 1}${l.date.slice(4)}`));
   return out.sort((a, b) => gap(a[2]) - gap(b[2]) || a[0].name.localeCompare(b[0].name));
 }
+// Up Next only holds shows whose next season is officially out, dated or announced.
+// If the show has ended, or no new season has been announced, it waits under
+// "Waiting for news" and returns to Up Next by itself once a season is announced.
+const confirmed = i => ['out', 'soon', 'announced', 'unknown', 'nomatch'].includes(i.kind);
+const ordBy = (a, b) => (a.order ?? 0) - (b.order ?? 0);
+const upNext = () => shows().filter(s => s.state === 'next' && confirmed(info(s))).sort(ordBy);
+function nextNote(s) {
+  const i = info(s);
+  return confirmed(i) ? '' : i.kind === 'ended' ? '. But the show has ended' : `. ${S(i.want)} isn't announced yet, so it waits under Waiting for news`;
+}
 function statusText(s, i = info(s)) {
   switch (i.kind) {
     case 'out': return i.airing ? `${S(i.want)} airing now · finale ${fmtDate(i.finale)}` : `${S(i.want)} is out${i.behind > 1 ? ` · ${i.behind} seasons to catch up` : ''}`;
@@ -178,7 +188,7 @@ async function fetchDetails(s) {
   if (c.name !== s.name) patch.name = c.name;
   if (c.img !== s.img) patch.img = c.img;
   if (c.imdb && c.imdb !== s.imdb) patch.imdb = c.imdb;
-  if (s.state === 'tracking' && info(s).kind === 'ended') patch.state = 'done';
+  if (['tracking', 'next', 'later'].includes(s.state) && info(s).kind === 'ended') patch.state = 'done';
   if (Object.keys(patch).length) { Object.assign(s, patch); touch(s); save(true); }
 }
 const netMatch = (hint, net) => {
@@ -338,6 +348,10 @@ async function work(force = false) {
   if (working || !doc) return;
   working = true;
   try {
+    // Ended shows with nothing left to watch are finished, even before the next refresh.
+    const over = shows().filter(s => ['tracking', 'next', 'later'].includes(s.state) && info(s).kind === 'ended');
+    for (const s of over) { s.state = 'done'; touch(s); }
+    if (over.length) save(true);
     const toMatch = shows().filter(s => !s.tvId && s.matched !== 'none');
     let i = 0;
     for (const s of toMatch) {
@@ -689,7 +703,8 @@ function vHome() {
   const all = shows();
   const ord = (a, b) => (a.order ?? 0) - (b.order ?? 0);
   const watching = all.filter(s => s.state === 'watching').sort(ord);
-  const next = all.filter(s => s.state === 'next').sort(ord);
+  const next = upNext();
+  const held = all.filter(s => s.state === 'next' && !confirmed(info(s)));
   const later = all.filter(s => s.state === 'later').sort((a, b) => (a.remindAt || '').localeCompare(b.remindAt || ''));
   const due = later.filter(s => (s.remindAt || '') <= thisMonth());
   const tracked = all.filter(s => s.state === 'tracking').map(s => [s, info(s)]);
@@ -697,7 +712,7 @@ function vHome() {
   const seaIds = new Set(sea.map(([s]) => s.sid));
   const out = tracked.filter(([s, i]) => i.kind === 'out' && !seaIds.has(s.sid)).sort((a, b) => (b[1].premiere || '').localeCompare(a[1].premiere || ''));
   const soon = tracked.filter(([, i]) => i.kind === 'soon').sort((a, b) => a[1].date.localeCompare(b[1].date));
-  const wait = tracked.filter(([, i]) => !['out', 'soon'].includes(i.kind)).sort((a, b) => a[0].name.localeCompare(b[0].name));
+  const wait = [...tracked, ...held.map(s => [s, info(s)])].filter(([, i]) => !['out', 'soon'].includes(i.kind)).sort((a, b) => a[0].name.localeCompare(b[0].name));
   const review = all.filter(s => s.matched === 'check' || s.matched === 'none' || (!s.tvId && s.state !== 'dropped')).length;
 
   return `
@@ -1295,7 +1310,7 @@ const actions = {
     if (s.state === st) return;
     setState(s, st);
     if (modal?.kind === 'menu') closeModal();
-    offerUndo(`${s.name} is ${LABEL[st]}`, before);
+    offerUndo(`${s.name} is ${LABEL[st]}${st === 'next' ? nextNote(s) : ''}`, before);
   },
   finSeason: ({ d }) => { const s = doc.shows[modal.sid]; modal.season = Math.max(1, (modal.season || s.season || info(s).want) + +d); modal.rating = +$('#rt').value; paintModal(); },
   quickRate: ({ n, r }) => openModal('finish', { sid: detail.sid, season: +n, rating: +r }),
@@ -1422,7 +1437,7 @@ const actions = {
 };
 function moveTo(sid, to) {
   const s = doc.shows[sid];
-  const list = shows().filter(x => x.state === s.state).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const list = s.state === 'next' ? upNext() : shows().filter(x => x.state === s.state).sort(ordBy);
   const from = list.indexOf(s);
   if (from < 0 || from === to) { render(); return; }
   const before = list.map(x => ({ sid: x.sid, data: copy(x) }));
@@ -1433,7 +1448,7 @@ function moveTo(sid, to) {
 }
 function reorder(sid, dir) {
   const s = doc.shows[sid];
-  const list = shows().filter(x => x.state === s.state).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const list = s.state === 'next' ? upNext() : shows().filter(x => x.state === s.state).sort(ordBy);
   const k = list.indexOf(s), j = k + dir;
   if (j < 0 || j >= list.length) return;
   [list[k], list[j]] = [list[j], list[k]];
