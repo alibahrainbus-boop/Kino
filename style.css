@@ -433,16 +433,16 @@ button.gbtn { cursor: pointer; }
 .ytitle.past { color: var(--mute); }
 .ytitle small { display: block; font-size: 13px; letter-spacing: 0; font-weight: 600; color: var(--faint); margin-top: 6px; }
 .calrow { margin-top: 14px; }
-.mon { padding: 16px; border-radius: var(--r); }
+.mon { padding: 14px 12px; border-radius: var(--r); }
 .mon header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .mon h3 { margin: 0; display: flex; align-items: baseline; gap: 10px; }
 .mon .yr { font-size: clamp(36px, 5vw, 52px); font-weight: 800; letter-spacing: -.02em; line-height: 1; }
 .mon.ago .yr { color: var(--mute); }
 .mon .mn { font-size: 17px; font-weight: 700; color: var(--mute); }
 .mon .mc { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
-.dow, .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.dow, .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
 .dow span { text-align: center; font-size: 11px; font-weight: 700; color: var(--faint); padding-bottom: 2px; }
-.cd { position: relative; display: block; aspect-ratio: 3 / 4; border-radius: 10px; background: rgb(255 255 255 / .04); overflow: hidden; border: 0; padding: 0; margin: 0; color: #fff; font: inherit; }
+.cd { position: relative; display: block; aspect-ratio: 2 / 3; border-radius: 10px; background: rgb(255 255 255 / .04); overflow: hidden; border: 0; padding: 0; margin: 0; color: #fff; font: inherit; }
 .cd.blank { background: none; }
 .cd b { position: absolute; left: 6px; top: 4px; z-index: 2; font-size: 11px; font-weight: 700; color: var(--faint); }
 .cd.now { outline: 2px solid var(--red); outline-offset: -2px; }
@@ -462,3 +462,11 @@ button.gbtn { cursor: pointer; }
   .calrow + .calrow { margin-top: 22px; }
   .mon { padding: 14px 12px; }
 }
+
+/* bigger posters: real poster shape, tighter gaps, and a wider page on large screens */
+.recentcal { max-width: 1560px; }
+.cd { border-radius: 8px; }
+.cd b { font-size: 12px; left: 6px; top: 5px; }
+.cd em { font-size: 12px; left: 6px; bottom: 5px; }
+.cd u { font-size: 12px; padding: 3px 6px; }
+@media (max-width: 820px) { .mon { padding: 12px 8px; } .recentcal .calrow { margin-inline: -10px; } .cd { border-radius: 6px; } }
