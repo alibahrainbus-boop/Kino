@@ -887,8 +887,57 @@ function histRows(L) {
 let recentN = 20;
 const badBg = new Set();   // wide backgrounds that failed to load: fall back to the poster
 const ago = d => d >= 0 ? 'today' : d === -1 ? 'yesterday' : d > -45 ? `${-d} days ago` : d > -700 ? `${Math.round(-d / 30.4)} months ago` : `${Math.round(-d / 365)} years ago`;
+let recentView = 'cal', recentMonths = 4;
+const DOW = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+// One month as a calendar: days you finished a season show that show's poster.
+function calMonth(y, m, byDay, isNow) {
+  const key = d => `${y}-${pad(m + 1)}-${pad(d)}`;
+  const first = (new Date(y, m, 1).getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate();
+  const t = today();
+  let count = 0, cells = '';
+  for (let k = 0; k < first; k++) cells += '<i class="cd blank"></i>';
+  for (let d = 1; d <= n; d++) {
+    const L = byDay[key(d)];
+    const cls = `cd${key(d) === t ? ' now' : ''}`;
+    if (!L) { cells += `<span class="${cls}"><b>${d}</b></span>`; continue; }
+    count += L.length;
+    const l = L[0], s = doc.shows[l.sid];
+    const label = L.map(x => `${doc.shows[x.sid]?.name || '?'} ${S(x.s)}`).join(', ');
+    cells += `<button class="${cls} has" data-act="day" data-d="${key(d)}" title="${esc(label)}" aria-label="${esc(`${fmtDate(key(d))}: ${label}`)}">${pimg(s)}<b>${d}</b><em>${esc(S(l.s))}</em>${L.length > 1 ? `<u>+${L.length - 1}</u>` : ''}</button>`;
+  }
+  return `<div class="glass mon${isNow ? ' ago' : ''}">
+    <header><h3><span class="yr">${y}</span><span class="mn">${MONTH_LONG[m]}${isNow ? ' · last year' : ''}</span></h3><span class="mc">${count ? `${count} season${count > 1 ? 's' : ''} finished` : 'nothing finished'}</span></header>
+    <div class="dow">${DOW.map(x => `<span>${x}</span>`).join('')}</div>
+    <div class="days">${cells}</div></div>`;
+}
+function recentCalendar() {
+  const byDay = {};
+  for (const l of logs()) if (doc.shows[l.sid] && !doc.shows[l.sid].del) (byDay[l.date] ||= []).push(l);
+  for (const k in byDay) byDay[k].sort((a, b) => (b.mt || 0) - (a.mt || 0) || b.s - a.s);
+  const has = (y, m) => Object.keys(byDay).some(k => k.startsWith(`${y}-${pad(m + 1)}`));
+  const now = new Date(), y0 = now.getFullYear(), m0 = now.getMonth();
+  const oldest = Object.keys(byDay).sort()[0];
+  const stop = oldest ? +oldest.slice(0, 4) * 12 + +oldest.slice(5, 7) - 1 : y0 * 12 + m0;
+  const months = [];
+  for (let k = y0 * 12 + m0; k >= stop; k--) {
+    const y = Math.floor(k / 12), m = k % 12;
+    if (k === y0 * 12 + m0 || has(y, m) || has(y - 1, m)) months.push([y, m]);
+  }
+  const shown = months.slice(0, recentMonths);
+  if (!shown.length) return '<p class="emptynote">Nothing yet. When you finish a season it shows up here.</p>';
+  return `    ${shown.map(([y, m]) => `<div class="calrow">${calMonth(y, m, byDay)}${calMonth(y - 1, m, byDay, true)}</div>`).join('')}
+    ${months.length > shown.length ? `<button class="btn glassy calmore" data-act="recentMore">Show earlier months</button>` : ''}`;
+}
 function vRecent() {
   if (!doc) return vWelcome();
+  const seg = `<div class="seg2 glass" role="group" aria-label="View">
+      <button data-act="recentView" data-v="cal" aria-pressed="${recentView === 'cal'}">Calendar</button>
+      ${[10, 20].map(n => `<button data-act="recentN" data-n="${n}" aria-pressed="${recentView === 'list' && recentN === n}">Last ${n}</button>`).join('')}
+    </div>`;
+  if (recentView === 'cal') return `<section class="wrap page recentcal">
+    <h1 class="pt">Recently watched</h1>
+    <p class="sub">The days you finished a season, with the same month a year earlier beside it. Tap a poster to open the show.</p>
+    ${seg}${recentCalendar()}</section>`;
   const last = new Map();
   for (const l of logs()) {
     const s = doc.shows[l.sid];
@@ -901,9 +950,7 @@ function vRecent() {
   return `<section class="wrap page">
     <h1 class="pt">Recently watched</h1>
     <p class="sub">The last ${list.length === 1 ? 'show' : `${list.length} shows`} you marked as finished, newest first.</p>
-    <div class="seg2 glass" role="group" aria-label="How many to show">
-      ${[10, 20].map(n => `<button data-act="recentN" data-n="${n}" aria-pressed="${recentN === n}">Last ${n}</button>`).join('')}
-    </div>
+    ${seg}
     ${list.length ? `<ul class="hlist" id="recent">${list.map(l => {
       const s = doc.shows[l.sid], d = daysUntil(l.date);
       return `<li><button class="hrow rrow" data-act="open" data-sid="${esc(l.sid)}">
@@ -1134,7 +1181,7 @@ function closeModal() { modal = null; paintModal(); }
 function paintModal() {
   const el = $('#modal');
   if (!modal) { el.hidden = true; el.innerHTML = ''; if (!detail) document.body.classList.remove('locked'); return; }
-  const body = { finish: mFinish, remind: mRemind, editLog: mEditLog, menu: mMenu, fix: mFix }[modal.kind]();
+  const body = { finish: mFinish, remind: mRemind, editLog: mEditLog, menu: mMenu, fix: mFix, day: mDay }[modal.kind]();
   if (!body) { closeModal(); return; }
   const first = !modal.shown; modal.shown = true;
   el.innerHTML = `<div class="scrim" data-act="closeModal"></div><div class="glass mpanel ${first ? 'anim' : ''}" role="dialog" aria-modal="true">
@@ -1212,6 +1259,16 @@ function mEditLog() {
     <label>Rating</label>${ratePicker(def.rating ?? 8)}
     <div class="btns"><button class="btn pri">Save</button>${l ? `<button type="button" class="btn danger" data-act="delLog" data-id="${esc(l.id)}">Delete this season</button>` : ''}</div>
   </form>`;
+}
+function logsOn(d) { return logs().filter(l => l.date === d && doc.shows[l.sid] && !doc.shows[l.sid].del).sort((a, b) => (b.mt || 0) - (a.mt || 0) || b.s - a.s); }
+function mDay() {
+  const L = logsOn(modal.d);
+  if (!L.length) return '';
+  return `<h2>${esc(fmtDate(modal.d))}</h2><p class="fine">${L.length} season${L.length > 1 ? 's' : ''} finished</p>
+    <ul class="hlist">${L.map(l => { const s = doc.shows[l.sid]; return `<li><button class="hrow" data-act="openDay" data-sid="${esc(l.sid)}">
+      <span class="thumb">${pimg(s)}</span>
+      <span class="rt"><b>${esc(s.name)} <span class="mute">${esc(S(l.s))}</span></b><small>${esc(net(s))}</small></span>
+      <span class="hr">${l.rating != null ? `<b>${rate(l.rating)}</b>${STAR}` : '<span class="mute">not rated</span>'}</span></button></li>`; }).join('')}</ul>`;
 }
 function mMenu() {
   const s = detailShow();
@@ -1421,7 +1478,11 @@ const actions = {
   refreshAll: () => work(true),
   tmdbClear: () => { doc.cfg = { ...(doc.cfg || {}), tmdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('TMDB key removed'); },
   omdbClear: () => { doc.cfg = { ...(doc.cfg || {}), omdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('OMDb key removed'); },
-  recentN: ({ n }) => { recentN = +n; render(); },
+  recentN: ({ n }) => { recentN = +n; recentView = 'list'; render(); },
+  recentView: ({ v }) => { recentView = v; render(); },
+  recentMore: () => { recentMonths += 4; render(); },
+  day: ({ d }) => { const L = logsOn(d); if (L.length === 1) openDetail({ sid: L[0].sid }); else if (L.length) openModal('day', { d }); },
+  openDay: ({ sid }) => { closeModal(); openDetail({ sid }); },
   export: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' })); a.download = `on-my-list-backup-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
   copy: async () => { try { await navigator.clipboard.writeText(JSON.stringify(doc)); toast('Backup copied'); } catch { toast('Copy was blocked by the browser'); } },
   wipe: ({ el }) => {

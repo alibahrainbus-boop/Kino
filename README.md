@@ -10,7 +10,8 @@ A personal TV tracker that works on desktop and phone.
 - **Watchlist**: import your IMDb watchlist export (.csv). TV series and mini-series are added.
 - **More like this**: recommendations and wide artwork from TMDB, after you add a free TMDB key in Settings.
 - **History**: every season you've finished, with ratings and seasons per year.
-- **Recent**: the last 10 or 20 shows you marked as finished, newest first.
+- **Recent**: month calendars with the show poster on each day you finished a season, and the same month a year earlier beside it (big year titles, tap a poster to open the show, several shows on one day show +N). *Last 10 / Last 20* switch to the plain list.
+- **Slide rows**: with a mouse, press and slide any row of posters to scroll it. In Up Next, hold for a moment and then drag to reorder.
 - **Wide background**: on a computer, the show page uses the show's landscape artwork as its background (from TMDB if you added a key, otherwise from Cinemeta), with the text kept legible. It falls back to the poster if none is available.
 - **Your rating on posters**: shows you've rated carry a small "7 ★" (the average of your season ratings) on their poster.
 - **IMDb ratings**: shown next to yours (yours is cyan, IMDb's is yellow), with nothing to set up (from Cinemeta, refreshed weekly). For IMDb's own data through OMDb instead, add a free [OMDb](https://www.omdbapi.com/apikey.aspx) key in Settings.
