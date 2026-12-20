@@ -11,7 +11,8 @@
   --hot: #ff5a1f;
   --blue: #2f7bff;
   --gold: #f5c518;
-  --imdb: #46d3e6;
+  --imdb: #f5c518;
+  --mine: #46d3e6;
   --ok: #34c759;
   --bad: #ff6b6b;
   --r: 24px;
@@ -198,18 +199,18 @@ legend { font-weight: 600; font-size: 14px; color: var(--mute); margin-bottom: 8
 .stars .s0, .stars .s1 { display: flex; gap: 2px; }
 .stars .s0 svg { fill: none; stroke: rgb(255 255 255 / .45); stroke-width: 1.5; }
 .stars .s1 { position: absolute; inset: 0 auto 0 0; width: var(--p); overflow: hidden; }
-.stars .s1 svg { fill: var(--gold); stroke: var(--gold); stroke-width: 1.5; }
+.stars .s1 svg { fill: var(--mine); stroke: var(--mine); stroke-width: 1.5; }
 .stars.pick { gap: 0; }
 .stars.pick button { border: 0; background: none; padding: 6px 1px; cursor: pointer; line-height: 0; }
 .stars.pick svg { width: 20px; height: 20px; fill: none; stroke: rgb(255 255 255 / .55); stroke-width: 1.5; }
-.stars.pick:hover button svg { fill: var(--gold); stroke: var(--gold); }
+.stars.pick:hover button svg { fill: var(--mine); stroke: var(--mine); }
 .stars.pick button:hover ~ button svg { fill: none; stroke: rgb(255 255 255 / .55); }
 .rpick { display: grid; gap: 10px; }
 .rstars { display: flex; justify-content: space-between; gap: 2px; }
 .rstars button { flex: 1; border: 0; background: none; padding: 6px 0; cursor: pointer; line-height: 0; display: grid; place-items: center; }
 .rstars svg { width: 100%; max-width: 34px; aspect-ratio: 1; fill: none; stroke: rgb(255 255 255 / .5); stroke-width: 1.4; }
-.rstars button.on svg { fill: var(--gold); stroke: var(--gold); }
-.rstars button.half svg { fill: rgb(245 197 24 / .4); stroke: var(--gold); }
+.rstars button.on svg { fill: var(--mine); stroke: var(--mine); }
+.rstars button.half svg { fill: rgb(70 211 230 / .4); stroke: var(--mine); }
 .rfine { display: flex; align-items: center; justify-content: center; gap: 16px; }
 .rfine output { font-size: 40px; font-weight: 800; letter-spacing: -.03em; min-width: 80px; text-align: center; }
 
@@ -310,13 +311,13 @@ button.sstars { cursor: pointer; }
 .yb em { font-style: normal; color: var(--mute); font-size: 12.5px; }
 .toplist { margin: 0; padding-left: 22px; display: grid; gap: 4px; }
 .toplist li { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
-.toplist b { color: var(--gold); }
+.toplist b { color: var(--mine); }
 .hlist { list-style: none; margin: 0 0 24px; padding: 0; display: grid; gap: 6px; }
 .hrow { width: 100%; display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 8px; border-radius: 18px; border: 1px solid transparent; background: var(--glass); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .hrow:hover { border-color: var(--edge); }
 .hrow .thumb { width: 40px; height: 56px; }
 .hr { display: inline-flex; align-items: center; gap: 4px; }
-.hr svg { width: 16px; height: 16px; fill: var(--gold); }
+.hr svg { width: 16px; height: 16px; fill: var(--mine); }
 .fold > summary { list-style: none; cursor: pointer; }
 .fold > summary::-webkit-details-marker { display: none; }
 
@@ -379,23 +380,23 @@ button.gbtn { cursor: pointer; }
 
 /* your rating on a poster, e.g. "7 ★" */
 .rbadge { position: absolute; right: 10px; top: 10px; z-index: 2; display: inline-flex; align-items: center; gap: 3px; background: rgb(15 10 10 / .6); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); color: #fff; font: 700 12.5px/1 var(--font); padding: 6px 8px 6px 9px; border-radius: 999px; border: 1px solid rgb(255 255 255 / .16); }
-.rbadge svg { width: 12px; height: 12px; fill: var(--gold); stroke: none; }
+.rbadge svg { width: 12px; height: 12px; fill: var(--mine); stroke: none; }
 .dcard .rbadge { right: 14px; top: 14px; font-size: 14px; padding: 7px 10px 7px 11px; }
 .dcard .rbadge svg { width: 14px; height: 14px; }
 @media (max-width: 600px) { .grid .rbadge { right: 6px; top: 6px; font-size: 10.5px; padding: 4px 6px 4px 7px; } .grid .rbadge svg { width: 10px; height: 10px; } }
 
 /* IMDb rating: its own color, so it never reads as yours */
-.imdbr { display: inline-flex; align-items: center; gap: 5px; font: 700 12px/1 var(--font); color: var(--imdb); background: rgb(70 211 230 / .14); border: 1px solid rgb(70 211 230 / .38); border-radius: 8px; padding: 4px 7px; white-space: nowrap; letter-spacing: .02em; }
+.imdbr { display: inline-flex; align-items: center; gap: 5px; font: 700 12px/1 var(--font); color: var(--imdb); background: rgb(245 197 24 / .14); border: 1px solid rgb(245 197 24 / .38); border-radius: 8px; padding: 4px 7px; white-space: nowrap; letter-spacing: .02em; }
 .imdbr b { color: var(--imdb); font-size: 13.5px; }
 .hr { gap: 8px; }
 .hr .imdbr { margin-left: 4px; }
-.toplist .hr b { color: var(--gold); }
+.toplist .hr b { color: var(--mine); }
 .ratings { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0; }
 .ratings .imdbr { font-size: 13px; padding: 6px 10px; border-radius: 999px; }
 .ratings .imdbr b { font-size: 16px; }
-.myr { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; background: rgb(245 197 24 / .14); border: 1px solid rgb(245 197 24 / .38); border-radius: 999px; padding: 6px 12px 6px 10px; }
-.myr b { color: var(--gold); font-size: 16px; }
-.myr svg { width: 15px; height: 15px; fill: var(--gold); }
+.myr { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; background: rgb(70 211 230 / .14); border: 1px solid rgb(70 211 230 / .38); border-radius: 999px; padding: 6px 12px 6px 10px; }
+.myr b { color: var(--mine); font-size: 16px; }
+.myr svg { width: 15px; height: 15px; fill: var(--mine); }
 .myr em { font-style: normal; font-weight: 600; font-size: 12.5px; color: var(--mute); margin-left: 4px; }
 
 /* seasons marked as already watched */
@@ -410,3 +411,6 @@ button.gbtn { cursor: pointer; }
 .seg2 button[aria-pressed=true] { background: #fff; color: #111; }
 .rrow .thumb { width: 46px; height: 64px; }
 .rrow .rt { min-width: 0; }
+
+/* keep the corner buttons visible over bright artwork */
+.dtop .gbtn { background: rgb(0 0 0 / .45); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }

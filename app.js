@@ -293,18 +293,21 @@ async function omdbRating(id) {
   const v = j?.Response === 'False' ? NaN : parseFloat(j?.imdbRating);
   return isFinite(v) ? v : null;
 }
-async function cinemetaRating(id) {
+async function cinemeta(id) {
   const r = await fetch(`https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(id)}.json`);
-  if (r.status === 404) return null;
+  if (r.status === 404) return { r: null, bg: null };
   if (!r.ok) throw new Error('Cinemeta error ' + r.status);
-  const v = parseFloat((await r.json())?.meta?.imdbRating);
-  return isFinite(v) ? v : null;
+  const m = (await r.json())?.meta;
+  const v = parseFloat(m?.imdbRating);
+  return { r: isFinite(v) ? v : null, bg: /^https:\/\//.test(m?.background || '') ? m.background : null };
 }
-const imdbRating = id => omdbKey() ? omdbRating(id) : cinemetaRating(id);
 const imdbFresh = id => { const e = icache[id]; return !!e && Date.now() - e.checked < (e.r == null ? 2 * 864e5 : IMDB_AGE); };
 async function fetchImdb(id) {
   imdbTried[id] = Date.now();
-  icache[id] = { r: await imdbRating(id), checked: Date.now() };
+  // Cinemeta gives the rating and a wide background; an OMDb key replaces the rating.
+  let c = { r: null, bg: null };
+  try { c = await cinemeta(id); } catch (e) { if (!omdbKey()) throw e; }
+  icache[id] = { r: omdbKey() ? await omdbRating(id) : c.r, bg: c.bg, checked: Date.now() };
   store.set(K.imdb, icache);
 }
 async function loadImdb() {
@@ -331,7 +334,7 @@ async function loadImdb() {
 }
 // One show, when its page is open.
 async function loadImdbOne(id) {
-  if (!id || imdbBusy || imdbFresh(id) || Date.now() - (imdbTried[id] || 0) < 10 * 60e3) return;
+  if (!id || imdbBusy || (imdbFresh(id) && icache[id].bg !== undefined) || Date.now() - (imdbTried[id] || 0) < 10 * 60e3) return;
   imdbTried[id] = Date.now();
   try { await fetchImdb(id); } catch { return; }
   render(); if (detail) paintDetail();
@@ -882,6 +885,7 @@ function histRows(L) {
 
 // The shows you marked as finished most recently: the latest finished season of each.
 let recentN = 20;
+const badBg = new Set();   // wide backgrounds that failed to load: fall back to the poster
 const ago = d => d >= 0 ? 'today' : d === -1 ? 'yesterday' : d > -45 ? `${-d} days ago` : d > -700 ? `${Math.round(-d / 30.4)} months ago` : `${Math.round(-d / 365)} years ago`;
 function vRecent() {
   if (!doc) return vWelcome();
@@ -995,6 +999,10 @@ function vSettings() {
 }
 
 // ---------- full-screen show page ----------
+document.addEventListener('error', e => {
+  const i = e.target;
+  if (i?.classList?.contains('bd')) { badBg.add(i.getAttribute('src')); if (detail) paintDetail(); }
+}, true);
 let detail = null;   // { sid } or { tv }
 let modal = null;    // { kind, ... }
 const detailShow = () => {
@@ -1025,7 +1033,9 @@ function paintDetail() {
   const years = c ? `${c.premiered?.slice(0, 4) || ''}${c.ended ? '–' + c.ended.slice(0, 4) : c.premiered && c.status !== 'Ended' ? '–' : ''}` : '';
   const act = segActive(s.state);
   const mine = s.sid ? myRating(s.sid) : null;
-  const bd = t?.backdrop ? TIMG(t.backdrop, 'w1280') : null;
+  const wide = icache[imdbOf(s)]?.bg;
+  const tb = t?.backdrop ? TIMG(t.backdrop, 'w1280') : null;
+  const bd = tb && !badBg.has(tb) ? tb : wide && !badBg.has(wide) ? wide : null;
   const poster = bigImg(s);
   const quiet = s.state === 'watching' && i.kind === 'out' && !i.airing;
   const statusChip = quiet ? null : { out: i.airing ? 'Airing now' : `${S(i.want)} out`, soon: `${S(i.want)} · ${fmtDate(i.date)}`, ended: 'Ended' }[i.kind];
@@ -1075,7 +1085,7 @@ function paintDetail() {
         <h1>${esc(s.name)}</h1>
         <p class="dmeta">${esc([c?.net || s.hint, years].filter(Boolean).join(' · '))}</p>
         ${c?.genres?.length ? `<p class="dmeta sm">${esc(c.genres.slice(0, 3).join(' · '))}</p>` : ''}
-        ${mine || imdbBadge(s) ? `<p class="ratings">${mine ? `<span class="myr" title="Average of your ${mine.n} rated season${mine.n > 1 ? 's' : ''}"><b>${rate(mine.avg)}</b>${STAR}<em>your rating</em></span>` : ''}${imdbBadge(s)}</p>` : ''}
+        ${mine || imdbBadge(s) ? `<p class="ratings">${mine ? `<span class="myr" title="Average of your ${mine.n} rated season${mine.n > 1 ? 's' : ''}"><b>${rate(mine.avg)}</b>${STAR}</span>` : ''}${imdbBadge(s)}</p>` : ''}
         ${quiet ? '' : `<p class="dstat">${esc(statusText(s, i))}</p>`}
         <div class="seg glass" role="group" aria-label="List">
           ${SEGS.map(([st, lab, icon]) => `<button data-act="setst" data-st="${st}" ${ref(s)} aria-pressed="${act === st}"${act === st ? ' title="Tap again to undo"' : ''}>${act === st ? I.check : icon}<span>${lab}</span></button>`).join('')}

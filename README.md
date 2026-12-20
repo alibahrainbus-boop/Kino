@@ -11,8 +11,9 @@ A personal TV tracker that works on desktop and phone.
 - **More like this**: recommendations and wide artwork from TMDB, after you add a free TMDB key in Settings.
 - **History**: every season you've finished, with ratings and seasons per year.
 - **Recent**: the last 10 or 20 shows you marked as finished, newest first.
+- **Wide background**: on a computer, the show page uses the show's landscape artwork as its background (from TMDB if you added a key, otherwise from Cinemeta), with the text kept legible. It falls back to the poster if none is available.
 - **Your rating on posters**: shows you've rated carry a small "7 ★" (the average of your season ratings) on their poster.
-- **IMDb ratings**: shown next to yours, in a different color, with nothing to set up (from Cinemeta, refreshed weekly). For IMDb's own data through OMDb instead, add a free [OMDb](https://www.omdbapi.com/apikey.aspx) key in Settings.
+- **IMDb ratings**: shown next to yours (yours is cyan, IMDb's is yellow), with nothing to set up (from Cinemeta, refreshed weekly). For IMDb's own data through OMDb instead, add a free [OMDb](https://www.omdbapi.com/apikey.aspx) key in Settings.
 - **Already watched**: on a show's page, tap **Mark watched** on a season to count it and everything before it as watched, without a date or rating. Up Next and reminders always point at the season after the last one you watched, so logging Fargo S05 moves an old "Fargo S04" to S06. Stepping the season by hand with − / + keeps it where you put it (for a rewatch).
 
 - **Accounts**: sign up with email and password, or with Google. Your list syncs live between your phone and computer, and friends can make their own accounts with their own private lists.
