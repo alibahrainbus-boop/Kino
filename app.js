@@ -265,9 +265,10 @@ async function openRec(id) {
   } catch (e) { toast(e.message); }
 }
 
-// ---------- IMDb ratings (optional: needs a free OMDb key in Settings) ----------
-// TVmaze has no IMDb rating, so it comes from OMDb by IMDb id. Ratings are kept on
-// this device and refreshed weekly.
+// ---------- IMDb ratings ----------
+// TVmaze has no IMDb rating, so it comes from Cinemeta (Stremio's public catalog, no key
+// needed) by IMDb id, or from OMDb when you add a free key in Settings. Ratings are kept
+// on this device and refreshed weekly.
 const IMDB_AGE = 7 * 864e5;
 let imdbErr = '', imdbBusy = false;
 const imdbTried = {};
@@ -282,14 +283,22 @@ async function omdbRating(id) {
   const v = j?.Response === 'False' ? NaN : parseFloat(j?.imdbRating);
   return isFinite(v) ? v : null;
 }
+async function cinemetaRating(id) {
+  const r = await fetch(`https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(id)}.json`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('Cinemeta error ' + r.status);
+  const v = parseFloat((await r.json())?.meta?.imdbRating);
+  return isFinite(v) ? v : null;
+}
+const imdbRating = id => omdbKey() ? omdbRating(id) : cinemetaRating(id);
 const imdbFresh = id => { const e = icache[id]; return !!e && Date.now() - e.checked < (e.r == null ? 2 * 864e5 : IMDB_AGE); };
 async function fetchImdb(id) {
   imdbTried[id] = Date.now();
-  icache[id] = { r: await omdbRating(id), checked: Date.now() };
+  icache[id] = { r: await imdbRating(id), checked: Date.now() };
   store.set(K.imdb, icache);
 }
 async function loadImdb() {
-  if (imdbBusy || !doc || !omdbKey()) return;
+  if (imdbBusy || !doc) return;
   const rated = new Set(logs().map(l => l.sid));
   const ids = [...new Map(shows().filter(s => s.imdb && s.state !== 'dropped' && !imdbFresh(s.imdb))
     .sort((a, b) => rated.has(b.sid) - rated.has(a.sid)).map(s => [s.imdb, s])).keys()];
@@ -304,7 +313,7 @@ async function loadImdb() {
       await sleep(120);
     }
   } catch (e) {
-    imdbErr = e instanceof TypeError ? "Couldn't reach OMDb right now. IMDb ratings will load next time." : e.message;
+    imdbErr = e instanceof TypeError ? "Couldn't load IMDb ratings right now. They will load next time." : e.message;
     toast(imdbErr);
   } finally {
     imdbBusy = false; status.work = ''; render(); if (detail) paintDetail();
@@ -312,7 +321,7 @@ async function loadImdb() {
 }
 // One show, when its page is open.
 async function loadImdbOne(id) {
-  if (!id || !omdbKey() || imdbBusy || imdbFresh(id) || Date.now() - (imdbTried[id] || 0) < 10 * 60e3) return;
+  if (!id || imdbBusy || imdbFresh(id) || Date.now() - (imdbTried[id] || 0) < 10 * 60e3) return;
   imdbTried[id] = Date.now();
   try { await fetchImdb(id); } catch { return; }
   render(); if (detail) paintDetail();
@@ -884,7 +893,6 @@ function vRecent() {
         <span class="hr">${l.rating != null ? `<b>${rate(l.rating)}</b>${STAR}` : '<span class="mute">not rated</span>'}${imdbBadge(s)}</span></button></li>`;
     }).join('')}</ul>`
       : '<p class="emptynote">Nothing yet. When you finish a season it shows up here.</p>'}
-    ${!omdbKey() && list.length ? `<p class="fine">Want IMDb ratings next to yours? Add a free OMDb key in <a href="#settings">Settings</a>.</p>` : ''}
   </section>`;
 }
 
@@ -946,7 +954,7 @@ function vSettings() {
     </div>
     <div class="glass panel">
       <h2>IMDb ratings</h2>
-      <p>IMDb ratings show next to yours (in a different color) once you add a free key from OMDb.${sharedOmdbKey && !doc?.cfg?.omdb ? ' This site already has a shared key, so it works without one. If you want your own:' : ''} Get one at <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com/apikey.aspx</a> (choose FREE, then confirm the email they send). Paste the key here. It syncs to your other devices.</p>
+      <p>IMDb ratings show next to yours, in a different color, with nothing to set up. They come from Cinemeta and refresh weekly. For IMDb's own data through OMDb instead, ${sharedOmdbKey && !doc?.cfg?.omdb ? 'this site already has a shared key. If you want your own, ' : ''}get a free key at <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com/apikey.aspx</a> (choose FREE, then confirm the email they send) and paste it here. It syncs to your other devices.</p>
       <form data-form="omdb" class="stackf">
         <label for="ok">OMDb key</label>
         <input id="ok" name="ok" type="password" autocomplete="off" value="${esc(omdbKey())}" placeholder="Paste your OMDb key">
@@ -1381,7 +1389,7 @@ const actions = {
   disconnect: () => { sync = {}; store.del(K.sync); render(); },
   refreshAll: () => work(true),
   tmdbClear: () => { doc.cfg = { ...(doc.cfg || {}), tmdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('TMDB key removed'); },
-  omdbClear: () => { doc.cfg = { ...(doc.cfg || {}), omdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('IMDb key removed'); },
+  omdbClear: () => { doc.cfg = { ...(doc.cfg || {}), omdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('OMDb key removed'); },
   recentN: ({ n }) => { recentN = +n; render(); },
   export: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' })); a.download = `on-my-list-backup-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
   copy: async () => { try { await navigator.clipboard.writeText(JSON.stringify(doc)); toast('Backup copied'); } catch { toast('Copy was blocked by the browser'); } },
@@ -1521,7 +1529,7 @@ const forms = {
     if (!doc) doc = empty();
     doc.cfg = { ...(doc.cfg || {}), omdb: f.ok.value.trim(), mt: Date.now() };
     doc.updatedAt = doc.cfg.mt; imdbErr = '';
-    save(); toast(doc.cfg.omdb ? 'IMDb key saved. Fetching ratings…' : 'IMDb key removed');
+    save(); toast(doc.cfg.omdb ? 'OMDb key saved. Fetching ratings…' : 'OMDb key removed');
     loadImdb();
   },
   finish: f => {
