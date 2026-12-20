@@ -414,3 +414,14 @@ button.gbtn { cursor: pointer; }
 
 /* keep the corner buttons visible over bright artwork */
 .dtop .gbtn { background: rgb(0 0 0 / .45); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+
+/* slide rows with the mouse */
+.rail, .deck { -webkit-user-select: none; user-select: none; }
+@media (hover: hover) { .rail, .deck { cursor: grab; } .rc, .dcard, .story { cursor: pointer; } }
+.rail.panning, .deck.panning, .panning * { cursor: grabbing !important; }
+.rail.panning .rc, .deck.panning .dcard, .panning .story { pointer-events: none; }
+.rail .rc img, .deck .dcard img { -webkit-user-drag: none; }
+
+/* this time last year: only the show name is bold */
+.rt .tl { font-weight: 500; }
+.rt .tl b { font-weight: 800; }

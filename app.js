@@ -754,7 +754,7 @@ function vHome() {
     <p class="fine">You watched these around ${MONTH_LONG[new Date().getMonth()]} last year, and the next season is out now.</p>
     ${sea.slice(0, folds.sea ? sea.length : 3).map(([s, i, l]) => `<div class="drow">
       <button class="thumb" data-act="open" data-sid="${esc(s.sid)}">${pimg(s)}</button>
-      <div class="rt"><b>Time for ${esc(s.name)} ${esc(S(i.want))}</b><small>You finished ${esc(S(l.s))} in ${esc(fmtMonth(l.date.slice(0, 7)))} · ${esc(S(i.want))} ${i.airing ? 'airing now' : 'out now'}${i.behind > 1 ? ` · ${i.behind} seasons to catch up` : ''}${net(s) ? ' · ' + esc(net(s)) : ''}</small></div>
+      <div class="rt"><span class="tl">Time for <b>${esc(s.name)}</b> ${esc(S(i.want))}</span><small>You finished ${esc(S(l.s))} in ${esc(fmtMonth(l.date.slice(0, 7)))} · ${esc(S(i.want))} ${i.airing ? 'airing now' : 'out now'}${i.behind > 1 ? ` · ${i.behind} seasons to catch up` : ''}${net(s) ? ' · ' + esc(net(s)) : ''}</small></div>
       <div class="sea-acts"><button class="btn pri sm" data-act="seaAdd" data-sid="${esc(s.sid)}">${I.plus}<span>Up Next</span></button>
       <button class="gbtn sm" data-act="seaSkip" data-sid="${esc(s.sid)}" aria-label="Not now: hide ${esc(s.name)}" title="Not now">${I.x}</button></div>
     </div>`).join('')}
@@ -1018,7 +1018,10 @@ function openDetail(d) { detail = d; modal = null; document.body.classList.add('
 function closeDetail() { detail = null; modal = null; document.body.classList.remove('locked'); paintDetail(); paintModal(); }
 
 const SEGS = [['watchlist', 'Watchlist', I.bookmark], ['next', 'Up Next', I.queue], ['watching', 'Streaming', I.play], ['done', 'Finished', I.check]];
-const segActive = st => ({ watchlist: 'watchlist', next: 'next', watching: 'watching', tracking: 'done', done: 'done' }[st]);
+// A show on the waiting list only counts as Finished once nothing is left to watch.
+// While a next season is out, dated or announced, no button is lit: it isn't finished.
+const hasMore = i => ['out', 'soon', 'announced'].includes(i.kind);
+const segActive = (st, i) => st === 'tracking' ? (i && hasMore(i) ? null : 'done') : ({ watchlist: 'watchlist', next: 'next', watching: 'watching', done: 'done' }[st]);
 
 function paintDetail() {
   const el = $('#detail');
@@ -1031,7 +1034,7 @@ function paintDetail() {
   const i = info(s);
   const L = s.sid ? logsOf(s.sid) : [];
   const years = c ? `${c.premiered?.slice(0, 4) || ''}${c.ended ? '–' + c.ended.slice(0, 4) : c.premiered && c.status !== 'Ended' ? '–' : ''}` : '';
-  const act = segActive(s.state);
+  const act = segActive(s.state, i);
   const mine = s.sid ? myRating(s.sid) : null;
   const wide = icache[imdbOf(s)]?.bg;
   const tb = t?.backdrop ? TIMG(t.backdrop, 'w1280') : null;
@@ -1039,7 +1042,7 @@ function paintDetail() {
   const poster = bigImg(s);
   const quiet = s.state === 'watching' && i.kind === 'out' && !i.airing;
   const statusChip = quiet ? null : { out: i.airing ? 'Airing now' : `${S(i.want)} out`, soon: `${S(i.want)} · ${fmtDate(i.date)}`, ended: 'Ended' }[i.kind];
-  const stateLine = { watching: `Streaming ${S(s.season)}`, next: `Up Next · ${S(s.season)}`, later: `Reminder · ${fmtMonth(s.remindAt)}`, watchlist: 'On your watchlist', tracking: `Watched to ${S(i.done)}`, done: 'Finished', dropped: 'Not interested' }[s.state] || 'Not on your list';
+  const stateLine = { watching: `Streaming ${S(s.season)}`, next: `Up Next · ${S(s.season)}`, later: `Reminder · ${fmtMonth(s.remindAt)}`, watchlist: 'On your watchlist', tracking: hasMore(i) ? `Watched to ${S(i.done)} · ${S(i.want)} next` : `Watched to ${S(i.done)}`, done: 'Finished', dropped: 'Not interested' }[s.state] || 'Not on your list';
 
   // One row per season: your rating (filled stars) or empty stars for seasons not rated yet.
   const nSeasons = Math.max(c ? c.seasons.filter(x => x[0] > 0).length : 0, ...L.map(l => l.s), s.state === 'watching' ? s.season : 0);
@@ -1052,7 +1055,9 @@ function paintDetail() {
     const live = s.state === 'watching' && s.season === n;
     const marked = !l && n <= seen;                       // watched, but never logged with a date and rating
     const aired = !!(cs && cs[1] && cs[1] <= today());
-    const label = l ? `Finished ${fmtDate(l.date)}` : marked ? 'Watched · no rating' : live ? 'Streaming now' : cs?.[1] ? (cs[1] > today() ? `Premieres ${fmtDate(cs[1])}` : `Aired ${cs[1].slice(0, 4)}${cs[3] ? ` · ${cs[3]} episodes` : ''}`) : 'Date not announced';
+    // The season you're heading into (Up Next, waiting list, reminder) can be rated the moment you finish it.
+    const upcoming = !l && !marked && !live && !!s.sid && n === (s.state === 'tracking' ? i.want : s.season) && ['next', 'tracking', 'later'].includes(s.state) && (aired || s.state === 'next');
+    const label = l ? `Finished ${fmtDate(l.date)}` : marked ? 'Watched · no rating' : live ? 'Streaming now' : upcoming ? 'Up next · tap a star when you finish' : cs?.[1] ? (cs[1] > today() ? `Premieres ${fmtDate(cs[1])}` : `Aired ${cs[1].slice(0, 4)}${cs[3] ? ` · ${cs[3]} episodes` : ''}`) : 'Date not announced';
     // Seasons before one you've finished, and aired seasons you haven't logged, can be marked as already watched.
     const canMark = !l && !marked && !live && (aired || n < top);
     rows.push(`<li class="srow ${live ? 'live' : ''} ${l || marked ? 'seen' : ''}">
@@ -1060,6 +1065,7 @@ function paintDetail() {
       <span class="sl">${esc(label)}</span>
       ${l ? `<button class="sstars" data-act="editLog" data-id="${esc(l.id)}" aria-label="Edit ${esc(S(n))}">${stars(l.rating)}<b>${rate(l.rating)}</b></button>`
         : live ? `<span class="sstars tap">${starPick(n)}</span>`
+        : upcoming ? `<span class="sstars tap">${starPick(n)}${canMark ? `<button class="link sm" data-act="markSeen" ${ref(s)} data-n="${n}" title="Counts ${esc(S(1))} to ${esc(S(n))} as watched">Mark watched</button>` : ''}</span>`
         : marked ? `<span class="sstars"><span class="wtick">${I.check}Watched</span>${s.sid ? `<button class="link sm" data-act="rateOld" data-sid="${esc(s.sid)}" data-n="${n}">Rate</button>` : ''}</span>`
         : canMark ? `<span class="sstars"><button class="btn sm glassy" data-act="markSeen" ${ref(s)} data-n="${n}" title="Counts ${esc(S(1))} to ${esc(S(n))} as watched">Mark watched</button></span>`
         : `<span class="sstars">${stars(null)}</span>`}
@@ -1311,7 +1317,7 @@ const actions = {
     if (!doc) { doc = empty(); }
     const before = [snapOf({ sid, tv })];
     const s = ensureShow({ sid, tv });
-    if (SEGNAME[st] && segActive(s.state) === st) { toggleBack(s, st); if (modal?.kind === 'menu') closeModal(); return; }
+    if (SEGNAME[st] && segActive(s.state, info(s)) === st) { toggleBack(s, st); if (modal?.kind === 'menu') closeModal(); return; }
     if (st === 'done') {
       if (detail && !detail.sid) detail = { sid: s.sid, shown: detail.shown };
       openModal('finish', { sid: s.sid, before });
@@ -1632,28 +1638,64 @@ function bindDeck() {
 }
 let deckPos = 0;
 
-// ---------- hold and drag to reorder Up Next ----------
+// ---------- slide any row with the mouse; hold and drag to reorder Up Next ----------
+// Touch screens already swipe rows natively. With a mouse, press on any row and slide
+// to scroll it. In Up Next the two coexist: slide right away to scroll, or press and
+// hold for a moment (the card lifts) and then drag to reorder.
 let drag = null, suppressClick = false;
+const HOLD = 380;
 function bindDrag() {
   const rail = $('#rNext');
   if (!rail || rail.children.length < 2) return;
   rail.addEventListener('pointerdown', dragDown);
   rail.addEventListener('touchmove', e => { if (drag?.active) e.preventDefault(); }, { passive: false });
   rail.addEventListener('contextmenu', e => { if (drag) e.preventDefault(); });
-  rail.addEventListener('dragstart', e => e.preventDefault());
+}
+document.addEventListener('dragstart', e => { if (e.target.closest?.('.rail, .deck')) e.preventDefault(); });
+// Every other row (and the Streaming deck): mouse slide to scroll.
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'mouse' || e.button > 0 || drag) return;
+  const box = e.target.closest?.('.rail, .deck');
+  if (!box || box.id === 'rNext' || box.scrollWidth <= box.clientWidth + 2) return;
+  if (e.target.closest('input, textarea, select')) return;
+  panDown(e, box);
+});
+function panDown(e, box, d = {}) {
+  const x0 = d.x0 ?? e.clientX, s0 = d.s0 ?? box.scrollLeft, id = e.pointerId;
+  let on = false;
+  const move = ev => {
+    if (ev.pointerId !== id) return;
+    const dx = ev.clientX - x0;
+    if (!on) { if (Math.abs(dx) < 6) return; on = true; box.classList.add('panning'); box.style.scrollSnapType = 'none'; }
+    box.scrollLeft = s0 - dx;
+  };
+  const up = ev => {
+    if (ev.pointerId !== id) return;
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+    if (!on) return;
+    box.classList.remove('panning');
+    suppressClick = true; setTimeout(() => { suppressClick = false; }, 80);
+    // Let the row settle on the nearest card again, smoothly.
+    const from = box.scrollLeft; box.style.scrollSnapType = '';
+    box.scrollLeft = from;
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  return () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
 }
 function dragDown(e) {
   const card = e.target.closest('.rc');
   if (!card || e.button > 0 || drag) return;
   const rail = card.parentElement, cards = [...rail.children];
   const d = drag = { card, rail, cards, from: cards.indexOf(card), to: cards.indexOf(card), x0: e.clientX, y0: e.clientY, x: e.clientX, s0: rail.scrollLeft, id: e.pointerId, touch: e.pointerType !== 'mouse', active: false, auto: 0 };
+  let stopPan = null;
   const move = ev => {
     if (ev.pointerId !== d.id) return;
     const dx = ev.clientX - d.x0, dy = ev.clientY - d.y0;
     if (!d.active) {
       if (d.touch) { if (Math.hypot(dx, dy) > 10) end(true); return; }
-      if (Math.abs(dx) < 6) return;
-      dragStart(d);
+      // Mouse, slid before the hold finished: this is a scroll, not a reorder.
+      if (Math.abs(dx) >= 6 && !stopPan) { clearTimeout(d.timer); stopPan = panDown(ev, rail, { x0: d.x0, s0: d.s0 }); end(true); }
+      return;
     }
     d.x = ev.clientX;
     const r = rail.getBoundingClientRect();
@@ -1673,7 +1715,7 @@ function dragDown(e) {
     if (!cancelled && d.to !== d.from) moveTo(card.dataset.sid, d.to);
   };
   addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
-  if (d.touch) d.timer = setTimeout(() => dragStart(d), 380);
+  d.timer = setTimeout(() => dragStart(d), HOLD);
 }
 function dragStart(d) {
   if (d.active) return;
