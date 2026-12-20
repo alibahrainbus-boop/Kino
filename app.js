@@ -1,10 +1,10 @@
 import { readWorkbook, toDoc, norm } from './xlsx-import.js';
 import * as cloud from './cloud.js';
-import { sharedTmdbKey } from './config.js';
+import { sharedTmdbKey, sharedOmdbKey } from './config.js';
 
 // ---------- basics ----------
 const FILE = 'on-my-list.json';
-const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync', tmdb: 'oml.tmdb', owner: 'oml.owner', me: 'oml.me' };
+const K = { doc: 'oml.doc', cache: 'oml.cache', sync: 'oml.sync', tmdb: 'oml.tmdb', imdb: 'oml.imdb', owner: 'oml.owner', me: 'oml.me' };
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const store = {
@@ -29,6 +29,7 @@ const rate = r => r == null ? '–' : (Math.round(r * 10) / 10).toFixed(1);
 let doc = store.get(K.doc);
 let cache = store.get(K.cache) || {};
 let tcache = store.get(K.tmdb) || {};
+let icache = store.get(K.imdb) || {};   // IMDb ratings by IMDb id: { r, checked }
 let sync = store.get(K.sync) || {};
 const empty = () => ({ v: 1, updatedAt: 0, shows: {}, log: {}, cfg: {} });
 
@@ -39,10 +40,36 @@ const lastDone = sid => logsOf(sid).reduce((m, l) => Math.max(m, l.s), doc?.show
 const firstDate = sid => logsOf(sid).reduce((m, l) => (!m || l.date < m ? l.date : m), null);
 const byTv = tv => shows().find(s => s.tvId === tv);
 const tmdbKey = () => doc?.cfg?.tmdb || sharedTmdbKey || '';
+const omdbKey = () => doc?.cfg?.omdb || sharedOmdbKey || '';
+
+// Your own rating of a show: the average of the seasons you rated.
+function myRating(sid) {
+  if (!sid || !doc) return null;
+  const r = logsOf(sid).filter(l => l.rating != null && isFinite(l.rating));
+  return r.length ? { avg: r.reduce((m, l) => m + l.rating, 0) / r.length, n: r.length } : null;
+}
+// "7" or "7.5": no trailing .0 on thumbnails.
+const rate1 = r => String(Math.round(r * 10) / 10);
 
 function touch(o) { o.mt = Date.now(); doc.updatedAt = o.mt; }
-function save(quiet) { store.set(K.doc, doc); schedulePush(); if (!quiet) render(); }
+function save(quiet) { if (settled()) advanceStale(); store.set(K.doc, doc); schedulePush(); if (!quiet) render(); }
 function setShow(sid, patch) { const s = doc.shows[sid]; Object.assign(s, patch); touch(s); save(); }
+
+// ---------- seasons you've already watched ----------
+// Up Next and reminders should point at the season after the last one you've
+// watched. If you logged Fargo S05, an old "Fargo S04" in Up Next moves on to S06.
+// Stepping the season down by hand pins it, so a rewatch stays where you put it.
+// Waits for the first copy from your account so a stale device can't undo a newer edit.
+const settled = () => !cloud.enabled || !acct.first;
+function advanceStale() {
+  let n = 0;
+  for (const s of shows()) {
+    if (!s.sid || !['next', 'later'].includes(s.state) || s.pin === s.season) continue;
+    const want = lastDone(s.sid) + 1;
+    if ((s.season || 1) < want) { s.season = want; touch(s); n++; }
+  }
+  return n;
+}
 
 // ---------- what's the status of a show? ----------
 const ACTIVE = ['watching', 'next', 'later', 'watchlist'];
@@ -238,6 +265,64 @@ async function openRec(id) {
   } catch (e) { toast(e.message); }
 }
 
+// ---------- IMDb ratings (optional: needs a free OMDb key in Settings) ----------
+// TVmaze has no IMDb rating, so it comes from OMDb by IMDb id. Ratings are kept on
+// this device and refreshed weekly.
+const IMDB_AGE = 7 * 864e5;
+let imdbErr = '', imdbBusy = false;
+const imdbTried = {};
+async function omdbRating(id) {
+  const r = await fetch(`https://www.omdbapi.com/?i=${encodeURIComponent(id)}&apikey=${encodeURIComponent(omdbKey())}`);
+  let j = null;
+  try { j = await r.json(); } catch { /* not JSON */ }
+  if (r.status === 401 || /api key|limit/i.test(j?.Error || '')) {
+    throw new Error(/limit/i.test(j?.Error || '') ? "OMDb's free daily limit was reached. IMDb ratings will continue tomorrow." : 'OMDb did not accept the key. Check it in Settings.');
+  }
+  if (!r.ok) throw new Error('OMDb error ' + r.status);
+  const v = j?.Response === 'False' ? NaN : parseFloat(j?.imdbRating);
+  return isFinite(v) ? v : null;
+}
+const imdbFresh = id => { const e = icache[id]; return !!e && Date.now() - e.checked < (e.r == null ? 2 * 864e5 : IMDB_AGE); };
+async function fetchImdb(id) {
+  imdbTried[id] = Date.now();
+  icache[id] = { r: await omdbRating(id), checked: Date.now() };
+  store.set(K.imdb, icache);
+}
+async function loadImdb() {
+  if (imdbBusy || !doc || !omdbKey()) return;
+  const rated = new Set(logs().map(l => l.sid));
+  const ids = [...new Map(shows().filter(s => s.imdb && s.state !== 'dropped' && !imdbFresh(s.imdb))
+    .sort((a, b) => rated.has(b.sid) - rated.has(a.sid)).map(s => [s.imdb, s])).keys()];
+  if (!ids.length) return;
+  imdbBusy = true; imdbErr = '';
+  let n = 0;
+  try {
+    for (const id of ids) {
+      status.work = `Getting IMDb ratings ${++n} of ${ids.length}`; paintStatus();
+      await fetchImdb(id);
+      if (n % 10 === 0) { render(); if (detail) paintDetail(); }
+      await sleep(120);
+    }
+  } catch (e) {
+    imdbErr = e instanceof TypeError ? "Couldn't reach OMDb right now. IMDb ratings will load next time." : e.message;
+    toast(imdbErr);
+  } finally {
+    imdbBusy = false; status.work = ''; render(); if (detail) paintDetail();
+  }
+}
+// One show, when its page is open.
+async function loadImdbOne(id) {
+  if (!id || !omdbKey() || imdbBusy || imdbFresh(id) || Date.now() - (imdbTried[id] || 0) < 10 * 60e3) return;
+  imdbTried[id] = Date.now();
+  try { await fetchImdb(id); } catch { return; }
+  render(); if (detail) paintDetail();
+}
+const imdbOf = s => s?.imdb || cache[s?.tvId]?.imdb || null;
+function imdbBadge(s) {
+  const e = icache[imdbOf(s)];
+  return e && e.r != null ? `<span class="imdbr" title="IMDb rating, out of 10">IMDb <b>${rate(e.r)}</b></span>` : '';
+}
+
 // Background job: link shows to TVmaze, then refresh season info.
 let working = false;
 async function work(force = false) {
@@ -268,6 +353,7 @@ async function work(force = false) {
   } finally {
     working = false; status.work = ''; render();
   }
+  loadImdb();
 }
 
 // ---------- GitHub Gist sync ----------
@@ -321,8 +407,9 @@ async function syncNow() {
   try {
     const remote = await pullRemote();
     const hadDoc = !!doc;
-    const [merged, aNewer] = merge(doc || empty(), remote);
+    const [merged, aNewer0] = merge(doc || empty(), remote);
     doc = merged;
+    const aNewer = aNewer0 + advanceStale();
     store.set(K.doc, doc);
     if (aNewer) await gh('/gists/' + sync.gistId, { method: 'PATCH', body: { files: { [FILE]: { content: JSON.stringify(doc) } } } });
     sync.last = Date.now(); sync.err = ''; store.set(K.sync, sync);
@@ -404,10 +491,12 @@ function onRemote(remote) {
   const hadDoc = !!doc;
   const [merged, localNewer] = merge(doc || empty(), remote || empty());
   const remoteNewer = doc && remote ? merge(remote, doc)[1] : 1;
-  doc = merged; store.set(K.doc, doc);
-  if (localNewer || !remote) cloudSchedule(0);
+  doc = merged;
+  const advanced = advanceStale();
+  store.set(K.doc, doc);
+  if (localNewer || advanced || !remote) cloudSchedule(0);
   else if (!acct.dirty) { acct.state = 'ok'; acct.err = ''; acct.last = Date.now(); }
-  if (remoteNewer) { render(); if (detail) paintDetail(); } else paintStatus();
+  if (remoteNewer || advanced) { render(); if (detail) paintDetail(); } else paintStatus();
   if (first && acct.migrated) { acct.migrated = false; toast('Your list on this device is now saved to your account'); }
   if (!hadDoc && shows().length) work();
 }
@@ -485,6 +574,7 @@ const I = {
   bookmark: ic('<path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/>'),
   search: ic('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>'),
   chart: ic('<path d="M5 20V10M12 20V4M19 20v-7"/>'),
+  clock: ic('<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>'),
   gear: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
   play: ic('<path d="M8 5l11 7-11 7z" class="f"/>'),
   queue: ic('<path d="M4 7h11M4 12h11M4 17h7M17 14l4 3-4 3z"/>'),
@@ -518,8 +608,13 @@ const ref = s => s.sid ? `data-sid="${esc(s.sid)}"` : `data-tv="${esc(s.tvId)}"`
 const rail = (id, items) => `<div class="rail" id="${id}" tabindex="-1">${items}</div>`;
 const railNav = id => `<span class="rnav"><button class="gbtn sm" data-act="railPrev" data-rail="${id}" aria-label="Scroll left">${I.left}</button><button class="gbtn sm" data-act="railNext" data-rail="${id}" aria-label="Scroll right">${I.right}</button></span>`;
 const head = (title, count, extra = '') => `<div class="sh"><h2>${title}</h2>${count != null ? `<span class="count">${count}</span>` : ''}${extra}</div>`;
+// Your rating on a poster: "7 ★" (the average of the seasons you rated).
+function rbadge(s) {
+  const m = myRating(s.sid);
+  return m ? `<span class="rbadge" title="Your rating${m.n > 1 ? `: average of ${m.n} seasons` : ''}"><b>${rate1(m.avg)}</b>${STAR}</span>` : '';
+}
 function card(s, chip = '', sub = '', chipCls = '') {
-  return `<button class="rc" data-act="open" ${ref(s)}>${pimg(s, true)}${chip ? `<span class="chip ${chipCls}">${esc(chip)}</span>` : ''}
+  return `<button class="rc" data-act="open" ${ref(s)}>${pimg(s, true)}${rbadge(s)}${chip ? `<span class="chip ${chipCls}">${esc(chip)}</span>` : ''}
     <span class="rcov"><b>${esc(s.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
 }
 
@@ -603,7 +698,7 @@ function vHome() {
     ${watching.length ? `<div class="deck" id="deck" tabindex="0" aria-label="Shows you're streaming">${watching.map(s => {
       const note = shortStatus(s);
       return `<button class="dcard" data-act="open" data-sid="${esc(s.sid)}" data-bg="${esc(bigImg(s) || '')}">
-        ${pimg(s, true)}
+        ${pimg(s, true)}${rbadge(s)}
         <span class="chip">${esc(S(s.season))}</span>
         <span class="dov"><b>${esc(s.name)}</b><small>${esc([net(s), note !== 'Available' ? note : ''].filter(Boolean).join(' · '))}</small></span>
       </button>`;
@@ -739,7 +834,7 @@ function vHistory() {
         <div class="bars">${yList.map(y => { const r = years[y].filter(l => l.rating != null); const a = r.length ? r.reduce((m, l) => m + l.rating, 0) / r.length : null;
           return `<div class="yb"><span>${esc(y)}</span><i style="width:${(years[y].length / maxN * 100).toFixed(1)}%"></i><em>${years[y].length}${a ? ` · avg ${rate(a)}` : ''}</em></div>`; }).join('')}</div></div>
       <div class="glass panel"><h2 class="h3">Highest rated</h2>
-        <ol class="toplist">${top.map(l => `<li><button class="link" data-act="open" data-sid="${esc(l.sid)}">${esc(name(l.sid))} ${esc(S(l.s))}</button><b>${rate(l.rating)}</b></li>`).join('')}</ol></div>
+        <ol class="toplist">${top.map(l => `<li><button class="link" data-act="open" data-sid="${esc(l.sid)}">${esc(name(l.sid))} ${esc(S(l.s))}</button><span class="hr"><b>${rate(l.rating)}</b>${imdbBadge(doc.shows[l.sid])}</span></li>`).join('')}</ol></div>
     </div>
     <div class="sh"><h2>All seasons</h2><input id="hq" class="glass search sm" type="search" placeholder="Filter by show" aria-label="Filter by show" value="${esc(histQ)}"></div>
     <ul class="hlist" id="hbody">${histRows(L)}</ul>
@@ -757,8 +852,40 @@ function histRows(L) {
     return `<li><button class="hrow" data-act="editLog" data-id="${esc(l.id)}">
       <span class="thumb">${pimg(s)}</span>
       <span class="rt"><b>${esc(s.name || '?')} <span class="mute">${esc(S(l.s))}</span></b><small>${esc(fmtDate(l.date))}${l.no ? ` · #${esc(l.no)}` : ''}</small></span>
-      <span class="hr"><b>${rate(l.rating)}</b>${STAR}</span></button></li>`;
+      <span class="hr"><b>${rate(l.rating)}</b>${STAR}${imdbBadge(s)}</span></button></li>`;
   }).join('');
+}
+
+// The shows you marked as finished most recently: the latest finished season of each.
+let recentN = 20;
+const ago = d => d >= 0 ? 'today' : d === -1 ? 'yesterday' : d > -45 ? `${-d} days ago` : d > -700 ? `${Math.round(-d / 30.4)} months ago` : `${Math.round(-d / 365)} years ago`;
+function vRecent() {
+  if (!doc) return vWelcome();
+  const last = new Map();
+  for (const l of logs()) {
+    const s = doc.shows[l.sid];
+    if (!s || s.del) continue;
+    const p = last.get(l.sid);
+    if (!p || l.date > p.date || (l.date === p.date && (l.s > p.s || (l.s === p.s && (l.mt || 0) > (p.mt || 0))))) last.set(l.sid, l);
+  }
+  const all = [...last.values()].sort((a, b) => b.date.localeCompare(a.date) || (b.mt || 0) - (a.mt || 0) || b.s - a.s);
+  const list = all.slice(0, recentN);
+  return `<section class="wrap page">
+    <h1 class="pt">Recently watched</h1>
+    <p class="sub">The last ${list.length === 1 ? 'show' : `${list.length} shows`} you marked as finished, newest first.</p>
+    <div class="seg2 glass" role="group" aria-label="How many to show">
+      ${[10, 20].map(n => `<button data-act="recentN" data-n="${n}" aria-pressed="${recentN === n}">Last ${n}</button>`).join('')}
+    </div>
+    ${list.length ? `<ul class="hlist" id="recent">${list.map(l => {
+      const s = doc.shows[l.sid], d = daysUntil(l.date);
+      return `<li><button class="hrow rrow" data-act="open" data-sid="${esc(l.sid)}">
+        <span class="thumb">${pimg(s)}</span>
+        <span class="rt"><b>${esc(s.name)} <span class="mute">${esc(S(l.s))}</span></b><small>${esc(fmtDate(l.date))} · ${esc(ago(d))}${net(s) ? ' · ' + esc(net(s)) : ''}</small></span>
+        <span class="hr">${l.rating != null ? `<b>${rate(l.rating)}</b>${STAR}` : '<span class="mute">not rated</span>'}${imdbBadge(s)}</span></button></li>`;
+    }).join('')}</ul>`
+      : '<p class="emptynote">Nothing yet. When you finish a season it shows up here.</p>'}
+    ${!omdbKey() && list.length ? `<p class="fine">Want IMDb ratings next to yours? Add a free OMDb key in <a href="#settings">Settings</a>.</p>` : ''}
+  </section>`;
 }
 
 function vReview() {
@@ -818,6 +945,16 @@ function vSettings() {
       </form>
     </div>
     <div class="glass panel">
+      <h2>IMDb ratings</h2>
+      <p>IMDb ratings show next to yours (in a different color) once you add a free key from OMDb.${sharedOmdbKey && !doc?.cfg?.omdb ? ' This site already has a shared key, so it works without one. If you want your own:' : ''} Get one at <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com/apikey.aspx</a> (choose FREE, then confirm the email they send). Paste the key here. It syncs to your other devices.</p>
+      <form data-form="omdb" class="stackf">
+        <label for="ok">OMDb key</label>
+        <input id="ok" name="ok" type="password" autocomplete="off" value="${esc(omdbKey())}" placeholder="Paste your OMDb key">
+        <div class="btns"><button class="btn pri">Save key</button>${omdbKey() ? '<button type="button" class="btn" data-act="omdbClear">Remove key</button>' : ''}</div>
+        ${imdbErr ? `<p class="bad">${esc(imdbErr)}</p>` : ''}
+      </form>
+    </div>
+    <div class="glass panel">
       <h2>Show info</h2>
       <p>Posters, seasons and premiere dates come from TVmaze and refresh once a day when you open the app.</p>
       <div class="btns"><button class="btn" data-act="refreshAll">Check all shows now</button><a class="btn" href="#review">Check show links</a></div>
@@ -859,10 +996,12 @@ function paintDetail() {
   const c = cache[s.tvId], t = tcache[s.tvId];
   if (s.tvId && (!c || !c.checked) && !detail.loading) { detail.loading = true; (s.sid ? fetchDetails(s) : fetchTv(s.tvId)).then(() => { if (detail) { detail.loading = false; paintDetail(); render(); } }).catch(() => { }); }
   if (s.tvId && c && tmdbKey()) loadTmdb(s.tvId);
+  loadImdbOne(imdbOf(s));
   const i = info(s);
   const L = s.sid ? logsOf(s.sid) : [];
   const years = c ? `${c.premiered?.slice(0, 4) || ''}${c.ended ? '–' + c.ended.slice(0, 4) : c.premiered && c.status !== 'Ended' ? '–' : ''}` : '';
   const act = segActive(s.state);
+  const mine = s.sid ? myRating(s.sid) : null;
   const bd = t?.backdrop ? TIMG(t.backdrop, 'w1280') : null;
   const poster = bigImg(s);
   const quiet = s.state === 'watching' && i.kind === 'out' && !i.airing;
@@ -872,17 +1011,25 @@ function paintDetail() {
   // One row per season: your rating (filled stars) or empty stars for seasons not rated yet.
   const nSeasons = Math.max(c ? c.seasons.filter(x => x[0] > 0).length : 0, ...L.map(l => l.s), s.state === 'watching' ? s.season : 0);
   const rows = [];
+  const seen = s.seen || 0, top = Math.max(seen, ...L.map(l => l.s));
   for (let n = 1; n <= nSeasons; n++) {
     const ls = L.filter(l => l.s === n);
     const l = ls[ls.length - 1];
     const cs = c?.seasons.find(x => x[0] === n);
     const live = s.state === 'watching' && s.season === n;
-    const label = l ? `Finished ${fmtDate(l.date)}` : live ? 'Streaming now' : cs?.[1] ? (cs[1] > today() ? `Premieres ${fmtDate(cs[1])}` : `Aired ${cs[1].slice(0, 4)}${cs[3] ? ` · ${cs[3]} episodes` : ''}`) : 'Date not announced';
-    rows.push(`<li class="srow ${live ? 'live' : ''} ${l ? 'seen' : ''}">
+    const marked = !l && n <= seen;                       // watched, but never logged with a date and rating
+    const aired = !!(cs && cs[1] && cs[1] <= today());
+    const label = l ? `Finished ${fmtDate(l.date)}` : marked ? 'Watched · no rating' : live ? 'Streaming now' : cs?.[1] ? (cs[1] > today() ? `Premieres ${fmtDate(cs[1])}` : `Aired ${cs[1].slice(0, 4)}${cs[3] ? ` · ${cs[3]} episodes` : ''}`) : 'Date not announced';
+    // Seasons before one you've finished, and aired seasons you haven't logged, can be marked as already watched.
+    const canMark = !l && !marked && !live && (aired || n < top);
+    rows.push(`<li class="srow ${live ? 'live' : ''} ${l || marked ? 'seen' : ''}">
       <span class="sn">${esc(S(n))}</span>
       <span class="sl">${esc(label)}</span>
       ${l ? `<button class="sstars" data-act="editLog" data-id="${esc(l.id)}" aria-label="Edit ${esc(S(n))}">${stars(l.rating)}<b>${rate(l.rating)}</b></button>`
-        : live ? `<span class="sstars tap">${starPick(n)}</span>` : `<span class="sstars">${stars(null)}</span>`}
+        : live ? `<span class="sstars tap">${starPick(n)}</span>`
+        : marked ? `<span class="sstars"><span class="wtick">${I.check}Watched</span>${s.sid ? `<button class="link sm" data-act="rateOld" data-sid="${esc(s.sid)}" data-n="${n}">Rate</button>` : ''}</span>`
+        : canMark ? `<span class="sstars"><button class="btn sm glassy" data-act="markSeen" ${ref(s)} data-n="${n}" title="Counts ${esc(S(1))} to ${esc(S(n))} as watched">Mark watched</button></span>`
+        : `<span class="sstars">${stars(null)}</span>`}
     </li>`);
   }
 
@@ -905,6 +1052,7 @@ function paintDetail() {
         <h1>${esc(s.name)}</h1>
         <p class="dmeta">${esc([c?.net || s.hint, years].filter(Boolean).join(' · '))}</p>
         ${c?.genres?.length ? `<p class="dmeta sm">${esc(c.genres.slice(0, 3).join(' · '))}</p>` : ''}
+        ${mine || imdbBadge(s) ? `<p class="ratings">${mine ? `<span class="myr" title="Average of your ${mine.n} rated season${mine.n > 1 ? 's' : ''}"><b>${rate(mine.avg)}</b>${STAR}<em>your rating</em></span>` : ''}${imdbBadge(s)}</p>` : ''}
         ${quiet ? '' : `<p class="dstat">${esc(statusText(s, i))}</p>`}
         <div class="seg glass" role="group" aria-label="List">
           ${SEGS.map(([st, lab, icon]) => `<button data-act="setst" data-st="${st}" ${ref(s)} aria-pressed="${act === st}"${act === st ? ' title="Tap again to undo"' : ''}>${act === st ? I.check : icon}<span>${lab}</span></button>`).join('')}
@@ -917,7 +1065,8 @@ function paintDetail() {
       </div>
       <div class="dbody">
         ${rows.length ? `<div class="glass panel"><h2 class="h3">Seasons</h2><ul class="slist">${rows.join('')}</ul>
-          ${s.sid ? `<button class="link sm" data-act="addLog" data-sid="${esc(s.sid)}">+ Log a season you watched</button>` : ''}</div>` : ''}
+          ${s.sid ? `<button class="link sm" data-act="addLog" data-sid="${esc(s.sid)}">+ Log a season you watched</button>` : ''}
+          ${seen ? `<p class="fine seennote">Marked as watched up to ${esc(S(seen))}. <button class="link sm" data-act="clearSeen" data-sid="${esc(s.sid)}">Clear</button></p>` : ''}</div>` : ''}
         ${c?.sum ? `<div class="glass panel"><h2 class="h3">About</h2><p class="sum">${esc(c.sum)}</p>
           <div class="btns"><a class="btn glassy" href="${esc(imdbUrl(s))}" target="_blank" rel="noopener">IMDb ${I.ext}</a>${c.url ? `<a class="btn glassy" href="${esc(c.url)}" target="_blank" rel="noopener">TVmaze ${I.ext}</a>` : ''}</div></div>` : ''}
         ${moreLikeThis(s)}
@@ -1016,7 +1165,7 @@ function mEditLog() {
   const l = modal.id ? doc.log[modal.id] : null;
   const sid = l ? l.sid : modal.sid;
   const s = doc.shows[sid];
-  const def = l || { s: lastDone(sid) + 1, date: today(), rating: null };
+  const def = l || { s: modal.season || lastDone(sid) + 1, date: today(), rating: null };
   return `<form data-form="log" class="stackf">
     <h2>${esc(s?.name)}</h2>
     <label for="ls">Season</label><input id="ls" name="s" type="number" min="1" max="99" value="${esc(def.s)}" required>
@@ -1156,10 +1305,25 @@ const actions = {
     toast(`Linked to ${r.name}`);
   },
   addLog: ({ sid }) => openModal('editLog', { sid }),
+  rateOld: ({ sid, n }) => openModal('editLog', { sid, season: +n }),
+  // "Already watched": everything up to this season counts as watched, with no date or rating.
+  markSeen: ({ sid, tv, n }) => {
+    const before = [snapOf({ sid, tv })];
+    const s = ensureShow({ sid, tv });
+    s.seen = Math.max(s.seen || 0, +n);
+    touch(s); save(); if (detail) paintDetail();
+    offerUndo(`${s.name} marked as watched up to ${S(+n)}`, before);
+  },
+  clearSeen: ({ sid }) => {
+    const before = [snapOf({ sid })];
+    const s = doc.shows[sid];
+    s.seen = 0; touch(s); save(); if (detail) paintDetail();
+    offerUndo(`${s.name} watched marks cleared`, before);
+  },
   editLog: ({ id }) => openModal('editLog', { id }),
   okMatch: ({ sid }) => setShow(sid, { matched: 'ok' }),
-  seasonUp: ({ sid }) => { setShow(sid, { season: (doc.shows[sid].season || 1) + 1 }); paintDetail(); },
-  seasonDown: ({ sid }) => { setShow(sid, { season: Math.max(1, (doc.shows[sid].season || 1) - 1) }); paintDetail(); },
+  seasonUp: ({ sid }) => { const n = (doc.shows[sid].season || 1) + 1; setShow(sid, { season: n, pin: n }); paintDetail(); },
+  seasonDown: ({ sid }) => { const n = Math.max(1, (doc.shows[sid].season || 1) - 1); setShow(sid, { season: n, pin: n }); paintDetail(); },
   up: ({ sid }) => reorder(sid, -1),
   down: ({ sid }) => reorder(sid, 1),
   railPrev: ({ rail: id }) => { const r = $('#' + id); r?.scrollBy({ left: -r.clientWidth * 0.8, behavior: 'smooth' }); },
@@ -1216,11 +1380,13 @@ const actions = {
   syncNow: () => syncNow(),
   disconnect: () => { sync = {}; store.del(K.sync); render(); },
   refreshAll: () => work(true),
-  tmdbClear: () => { doc.cfg = { tmdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('TMDB key removed'); },
+  tmdbClear: () => { doc.cfg = { ...(doc.cfg || {}), tmdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('TMDB key removed'); },
+  omdbClear: () => { doc.cfg = { ...(doc.cfg || {}), omdb: '', mt: Date.now() }; doc.updatedAt = doc.cfg.mt; save(); toast('IMDb key removed'); },
+  recentN: ({ n }) => { recentN = +n; render(); },
   export: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 1)], { type: 'application/json' })); a.download = `on-my-list-backup-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
   copy: async () => { try { await navigator.clipboard.writeText(JSON.stringify(doc)); toast('Backup copied'); } catch { toast('Copy was blocked by the browser'); } },
   wipe: ({ el }) => {
-    if (el.dataset.sure) { store.del(K.doc); store.del(K.cache); store.del(K.sync); store.del(K.tmdb); doc = null; cache = {}; tcache = {}; sync = {}; location.hash = '#home'; render(); return; }
+    if (el.dataset.sure) { store.del(K.doc); store.del(K.cache); store.del(K.sync); store.del(K.tmdb); store.del(K.imdb); doc = null; cache = {}; tcache = {}; icache = {}; sync = {}; location.hash = '#home'; render(); return; }
     el.dataset.sure = '1'; el.textContent = 'Tap again to remove everything from this device';
   },
   doImport: () => {
@@ -1350,6 +1516,13 @@ const forms = {
     doc.cfg = { ...(doc.cfg || {}), tmdb: f.tk.value.trim(), mt: Date.now() };
     doc.updatedAt = doc.cfg.mt; tcache = {}; store.set(K.tmdb, tcache);
     save(); toast('TMDB key saved');
+  },
+  omdb: f => {
+    if (!doc) doc = empty();
+    doc.cfg = { ...(doc.cfg || {}), omdb: f.ok.value.trim(), mt: Date.now() };
+    doc.updatedAt = doc.cfg.mt; imdbErr = '';
+    save(); toast(doc.cfg.omdb ? 'IMDb key saved. Fetching ratings…' : 'IMDb key removed');
+    loadImdb();
   },
   finish: f => {
     const s = doc.shows[modal.sid], n = +f.season.value || 1;
@@ -1496,7 +1669,7 @@ function dragPaint(d) {
 }
 
 // ---------- rendering & routing ----------
-const VIEWS = { home: vHome, watchlist: vWatchlist, search: vSearch, history: vHistory, review: vReview, settings: vSettings };
+const VIEWS = { home: vHome, watchlist: vWatchlist, search: vSearch, recent: vRecent, history: vHistory, review: vReview, settings: vSettings };
 const route = () => { const h = location.hash.slice(1); return VIEWS[h] ? h : 'home'; };
 function render() {
   const r = route();
@@ -1573,6 +1746,7 @@ if (cloud.enabled) {
   startAccounts();
   if (doc) work();
 } else {
+  if (doc && advanceStale()) save(true);
   render();
   syncNow();
   work();

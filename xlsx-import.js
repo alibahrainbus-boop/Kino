@@ -191,8 +191,9 @@ export function toDoc(sheets) {
       if (show.state === 'watching' || show.state === 'next') continue;
       const done = maxS(show.sid);
       let s = season || done + 1;
-      // Listed a season you already logged as finished? Move on to the one after it.
-      if (Object.values(log).some(l => l.sid === show.sid && l.s === s)) {
+      // Listed a season you already logged as finished, or an older one than the
+      // latest you finished (S04 when S05 is logged)? Move on to the one after it.
+      if (s <= done) {
         if (show.state === 'done') continue; // finished, and the show is over
         s = done + 1;
       }

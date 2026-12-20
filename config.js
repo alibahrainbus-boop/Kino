@@ -16,3 +16,7 @@ export const firebaseConfig = {
 // Optional: a TMDB key for "More like this" that everyone on this site uses
 // until they add their own in Settings. Leave empty to require a personal key.
 export const sharedTmdbKey = '';
+
+// Optional: an OMDb key for IMDb ratings that everyone on this site uses until
+// they add their own in Settings. Leave empty to require a personal key.
+export const sharedOmdbKey = '';
